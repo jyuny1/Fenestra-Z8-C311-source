@@ -116,6 +116,7 @@ typedef struct {
 #ifdef FX_NATIVE_CAPSULES
     FxZ8Capsules capsules;
     FxColdBootstrap bootstrap;
+    FxZ8CodeReadyDiag code_ready;
     FxFrozenModules frozen_modules;
 #endif
 #ifdef FX_Z8_PRORES
@@ -1105,11 +1106,22 @@ static void resume_gui(void *context) {
 }
 #ifdef FX_NATIVE_CAPSULES
 static void installation_failed(State *,FxResult);
+static FxResult cold_code_ready(State *s) {
+    ++s->code_ready.polls;
+    if(fx_z8_capsule_code_ready(fx_platform_target(),&s->code_ready)) {
+        ++s->code_ready.streak;
+        return s->code_ready.streak>=2u?FX_OK:FX_IO;
+    }
+    s->code_ready.streak=0u;
+    return FX_IO;
+}
 static FxResult cold_storage(void *context) {
     State *s=context;FxResult r=fx_z8_storage_select(&s->storage,
         FN(FX_Z8_ADDR_402dd0d4,uint32_t (*)(const char *,int32_t *)),
         FN(FX_Z8_ADDR_402dd1d4,uint32_t (*)(int32_t)));
-    atomic_store(&s->startup_files.native_error,s->storage.native_error);return r;
+    atomic_store(&s->startup_files.native_error,s->storage.native_error);
+    if(r!=FX_OK)return r;
+    return cold_code_ready(s);
 }
 static void cold_release_native(void *context){State *s=context;fx_wlm_frozen_release_native(&s->frozen_modules);}
 static FxResult cold_load(void *context) {
@@ -1533,7 +1545,7 @@ static void fx_z8_menu_text_impl(int32_t language, int32_t id, const uint16_t **
     } while (0)
         switch ((uint32_t)id - TEXT) {
         case 0:
-            LABEL("Fenestra");
+            LABEL("Fenestra 3.11-UW");
             break;
         case 1:
             LABEL("Z8Mouldes");

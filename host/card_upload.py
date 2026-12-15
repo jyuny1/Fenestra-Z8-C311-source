@@ -421,7 +421,7 @@ class CardUpload:
         report = self.session.report or {}
         if (report.get('build_identity') != self.profile['build_identity'] or
                 report.get('application_sha256') != self.profile['application_sha256'] or
-                report.get('model') != 'Nikon Z8' or report.get('firmware') != 'C 3.11'):
+                report.get('model') != 'Nikon Z8' or report.get('firmware') not in ('C 3.11', 'C 3.11-UW')):
             raise UploadError('card upload requires the exact pinned Z8 C3.11 build identity')
         self.event('verify-native-profile')
         for name, entry in self.profile['functions'].items():

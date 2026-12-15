@@ -30,13 +30,17 @@ static void release(void *p) {((void (*)(void *))(uintptr_t)FX_Z8_ADDR_40d30498)
 static int within(uint64_t at,uint32_t n,uint64_t begin,uint64_t end) {return at>=begin && at<end && n<=end-at;}
 static int same_name(const char *a,const char *b) {while(*a && *a==*b){++a;++b;}return *a==*b;}
 static const FxNamedBinding *binding(const FxPlatform *p,const char *name) {
+    if(!p || (p->count && !p->bindings))return 0;
     for(uint32_t i=0u;i<p->count;++i)if(same_name(p->bindings[i].name,name))return &p->bindings[i];return 0;
 }
 static uintptr_t function(const FxPlatform *p,const char *name) {
     const FxNamedBinding *b=binding(p,name);return b && b->kind==FX_BIND_FUNCTION && b->abi==FX_CALL_U64_8?(uintptr_t)b->address:0u;
 }
+static void view_mmu(const FxNativeMmuContext *mmu,uintptr_t root,FxNativeMmuContext *v) {
+    *v=*mmu;v->root=root;v->private_roots=0u;v->pages=fx_native_mmu_view_pages(mmu);
+}
 static void view(FxZ8Capsules *s,uint32_t root,FxNativeMmuContext *v) {
-    *v=*s->mmu;v->root=s->roots[root];v->private_roots=0u;v->pages=fx_native_mmu_view_pages(s->mmu);
+    view_mmu(s->mmu,s->roots[root],v);
 }
 /* The stock attributes decoder omits NS and cannot represent arbitrary
  * AP/shareability/XN/MAIR/software-bit combinations. Accept only an exact
@@ -63,14 +67,20 @@ static FxResult descriptor_attributes(uint64_t descriptor,uint32_t reported,uint
     if(descriptor!=expected)return FX_CAPABILITY;
     *complete=flags;return FX_OK;
 }
-static FxResult query(FxZ8Capsules *s,uint32_t root,uintptr_t address,uint64_t *pa,uint32_t *attr) {
-    FxNativeMmuContext v;view(s,root,&v);
-    if(((int32_t (*)(void *,uint64_t,uint64_t *,int32_t))s->translate)(&v,address,pa,-1) ||
-       ((int32_t (*)(void *,uint64_t,uint32_t *,int32_t))s->attributes)(&v,address,attr,-1))return FX_IO;
+static FxResult query_mmu(const FxNativeMmuContext *mmu,uintptr_t root,
+    uintptr_t translate,uintptr_t attributes,uintptr_t walk,
+    uint64_t address,uint64_t *pa,uint32_t *attr) {
+    FxNativeMmuContext v;
+    view_mmu(mmu,root,&v);
+    if(((int32_t (*)(void *,uint64_t,uint64_t *,int32_t))translate)(&v,address,pa,-1) ||
+       ((int32_t (*)(void *,uint64_t,uint32_t *,int32_t))attributes)(&v,address,attr,-1))return FX_IO;
     uint64_t *entry=0;
-    if(!((uint32_t (*)(void *,uint64_t,uint64_t **,void *,void *,void *,int32_t))s->walk)(
+    if(!((uint32_t (*)(void *,uint64_t,uint64_t **,void *,void *,void *,int32_t))walk)(
            &v,address,&entry,0,0,0,-1) || !entry)return FX_IO;
     return descriptor_attributes(*(const volatile uint64_t *)entry,*attr,attr);
+}
+static FxResult query(FxZ8Capsules *s,uint32_t root,uintptr_t address,uint64_t *pa,uint32_t *attr) {
+    return query_mmu(s->mmu,s->roots[root],s->translate,s->attributes,s->walk,(uint64_t)address,pa,attr);
 }
 static FxResult protect(FxZ8Capsules *s,uint32_t root,uintptr_t address,uint32_t attr,uint64_t expected) {
     FxNativeMmuContext v;view(s,root,&v);
@@ -257,13 +267,64 @@ static FxResult revoked_withdraw(FxZ8Capsules *s) {
     if(result!=FX_OK)s->revoked_error=(uint32_t)result;
     return s->revoked?FX_INTEGRITY:FX_OK;
 }
-static void collect_roots(FxZ8Capsules *s,uintptr_t roots[4],uint32_t *count) {
-    *count=1u;roots[0]=s->mmu->root;
-    if(s->mmu->private_roots)for(uint32_t i=0u;i<3u;++i) {
-        uintptr_t a=s->mmu->roots[i];uint32_t duplicate=0u;
+static void collect_mmu_roots(const FxNativeMmuContext *mmu,uintptr_t roots[4],uint32_t *count) {
+    *count=1u;roots[0]=mmu->root;
+    if(mmu->private_roots)for(uint32_t i=0u;i<3u;++i) {
+        uintptr_t a=mmu->roots[i];uint32_t duplicate=0u;
         for(uint32_t j=0u;j<*count;++j)if(roots[j]==a)duplicate=1u;
         if(!duplicate)roots[(*count)++]=a;
     }
+}
+static void collect_roots(FxZ8Capsules *s,uintptr_t roots[4],uint32_t *count) {
+    collect_mmu_roots(s->mmu,roots,count);
+}
+int fx_z8_capsule_code_ready(const FxPlatform *base, FxZ8CodeReadyDiag *diag) {
+    if(!base)return 0;
+    const FxNamedBinding *mmu_binding=binding(base,"rtos.mmu.context");
+    if(!mmu_binding || mmu_binding->kind!=FX_BIND_TABLE ||
+       mmu_binding->bytes<sizeof(FxNativeMmuContext) || !mmu_binding->address)return 0;
+    const FxNativeMmuContext *mmu=(const FxNativeMmuContext *)(uintptr_t)mmu_binding->address;
+    uintptr_t translate=function(base,"rtos.mmu.context.translate");
+    uintptr_t attributes=function(base,"rtos.mmu.context.attributes");
+    uintptr_t walk=function(base,"rtos.mmu.context.walk");
+    if(!translate || !attributes || !walk)return 0;
+    uintptr_t roots[4];
+    uint32_t root_count=0u;
+    collect_mmu_roots(mmu,roots,&root_count);
+    for(uint32_t root=0u;root<root_count;++root) {
+        if(!roots[root] || (roots[root]&(PAGE-1u))) {
+            if(diag) {
+                diag->last_root=root;
+                diag->last_va=0u;
+                diag->last_pa_low=(uint64_t)roots[root];
+                diag->last_pa_high=0u;
+            }
+            return 0;
+        }
+    }
+    for(uint64_t va=CODE_BEGIN;va<CODE_END;va+=UINT64_C(0x200000)) {
+        uint64_t root0_pa_low=0u;
+        for(uint32_t root=0u;root<root_count;++root) {
+            uint64_t pa_low=0u,pa_high=0u;
+            uint32_t attr_low=0u,attr_high=0u;
+            FxResult r_low=query_mmu(mmu,roots[root],translate,attributes,walk,va,&pa_low,&attr_low);
+            FxResult r_high=(r_low==FX_OK)?
+                query_mmu(mmu,roots[root],translate,attributes,walk,va+ALIAS_DELTA,&pa_high,&attr_high):FX_IO;
+            if(r_low!=FX_OK || r_high!=FX_OK ||
+               (pa_low&(PAGE-1u)) || (pa_high&(PAGE-1u)) ||
+               pa_low!=pa_high || (root && pa_low!=root0_pa_low)) {
+                if(diag) {
+                    diag->last_root=root;
+                    diag->last_va=va;
+                    diag->last_pa_low=pa_low;
+                    diag->last_pa_high=pa_high;
+                }
+                return 0;
+            }
+            if(!root)root0_pa_low=pa_low;
+        }
+    }
+    return 1;
 }
 /* Disarm/rearm keep the cold page plan: original PA and attributes remain
  * those captured from stock. Every root and alias must still translate

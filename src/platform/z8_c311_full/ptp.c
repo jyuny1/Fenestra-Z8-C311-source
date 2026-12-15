@@ -12,7 +12,7 @@
 #include "z8_debug_identity.h"
 #define FN(a,t) ((t)(uintptr_t)(a))
 #define CAPS ((1u<<(FX_PTP_STATUS-1u))|(1u<<(FX_PTP_ECHO-1u))|(1u<<(FX_PTP_IDENTITY-1u))|(1u<<(FX_PTP_RTOS_MONITOR-1u))|(1u<<(FX_PTP_LINUX_BRIDGE-1u)))
-static const FxPtpIdentity identity={311u,CAPS,3u|FX_PTP_FLAG_CONTROL,"Nikon Z8","C 3.11",
+static const FxPtpIdentity identity={311u,CAPS,3u|FX_PTP_FLAG_CONTROL,"Nikon Z8","C 3.11-UW",
     fx_z8_debug_application,fx_z8_debug_application,fx_z8_debug_build};
 extern const FxNativePtpDescriptor *fx_z8_ptp_original_lookup(uint32_t);
 extern void fx_z8_ptp_original_session(uint32_t);

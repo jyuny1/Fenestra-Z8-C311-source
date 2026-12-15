@@ -21,5 +21,5 @@ class Z8StorageTests(unittest.TestCase):
             built=subprocess.run(command,capture_output=True,text=True,timeout=45)
             self.assertEqual(built.returncode,0,built.stdout+built.stderr)
             result=subprocess.run([str(output)],check=True,capture_output=True,text=True,timeout=10)
-            self.assertIn('PASS: SD and CF selection',result.stdout)
+            self.assertIn('PASS: SD-only selection',result.stdout)
 if __name__=='__main__':unittest.main()

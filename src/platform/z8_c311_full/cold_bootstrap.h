@@ -3,7 +3,7 @@
 #define FX_Z8_COLD_BOOTSTRAP_H
 #include "fenestra.h"
 #include <stdatomic.h>
-#define FX_COLD_BOOTSTRAP_ATTEMPTS 100u
+#define FX_COLD_BOOTSTRAP_ATTEMPTS 200u
 #define FX_COLD_BOOTSTRAP_RETRIES 4u
 enum {FX_COLD_EMPTY,FX_COLD_CLAIMED,FX_COLD_WAITING,FX_COLD_LOADING,
       FX_COLD_INSTALLING,FX_COLD_READY,FX_COLD_FAILED,FX_COLD_CANCELLED};
@@ -46,8 +46,9 @@ static inline FxResult fx_cold_bootstrap_request(FxColdBootstrap *s,uint32_t gen
     atomic_store_explicit(&s->phase,FX_COLD_WAITING,memory_order_release);return FX_OK;
 }
 /* A single native task owns step. The caller schedules another step only on
- * BUSY. Only unselected-volume IO failures are retryable. Delay yields to the
- * original FS/event tasks. The attempt bound is not an IO-call time bound. */
+ * BUSY. Retryable FX_IO covers both volume selection and pre-load readiness
+ * waiting. Delay yields to the original FS/event tasks. The attempt bound is
+ * not an IO-call time bound. */
 static inline FxResult fx_cold_bootstrap_step(FxColdBootstrap *s,const FxColdBootstrapIO *io) {
     if(!s || !io || !io->cancelled || !io->storage || !io->load || !io->install || !io->delay || !io->stop ||
        !io->published || !io->rewind)return FX_ARGUMENT;

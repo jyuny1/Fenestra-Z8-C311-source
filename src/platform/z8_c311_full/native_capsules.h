@@ -72,4 +72,12 @@ int fx_z8_capsule_pristine(FxZ8Capsules *);
  * (no free/allocate after power-on); the control is re-initialised and the
  * transaction is prepared and committed again from its unchanged preimages. */
 FxResult fx_z8_capsule_rewind(FxZ8Capsules *);
+typedef struct {
+    uint32_t polls, streak, last_root;
+    uint32_t reserved;
+    uint64_t last_va, last_pa_low, last_pa_high;
+} FxZ8CodeReadyDiag;
+/* Read-only pre-load MMU code-bank convergence predicate. Zero allocation;
+ * does not touch FxZ8Capsules. */
+int fx_z8_capsule_code_ready(const FxPlatform *base, FxZ8CodeReadyDiag *diag);
 #endif

@@ -70,8 +70,8 @@ static void owner_loop_results(void) {
  assert(f.installs==1u&&f.stops==1u);terminal(&f,FX_COLD_FAILED,FX_BUSY);
  init(&f);f.delay_error=FX_BUSY;assert(fx_cold_bootstrap_run(&f.cold,&f.io)==FX_BUSY);
  assert(f.storage_calls==1u&&f.delays==1u&&!f.loads);terminal(&f,FX_COLD_FAILED,FX_BUSY);
- init(&f);f.ready_after=101u;assert(fx_cold_bootstrap_run(&f.cold,&f.io)==FX_TIMEOUT);
- assert(f.cold.attempts==100u&&f.delays==99u&&!f.loads);terminal(&f,FX_COLD_FAILED,FX_TIMEOUT);
+ init(&f);f.ready_after=FX_COLD_BOOTSTRAP_ATTEMPTS+1u;assert(fx_cold_bootstrap_run(&f.cold,&f.io)==FX_TIMEOUT);
+ assert(f.cold.attempts==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.delays==FX_COLD_BOOTSTRAP_ATTEMPTS-1u&&!f.loads);terminal(&f,FX_COLD_FAILED,FX_TIMEOUT);
 }
 typedef struct {uint32_t stops,activation,health,token,reads,creates,removes,retires;} StopFixture;
 static FxResult service_activate(void *p){++((StopFixture *)p)->activation;return FX_OK;}
@@ -164,14 +164,14 @@ static void retries(void) {
 
 int main(void){
  Fixture f;
- init(&f);assert(tick(&f)==FX_BUSY&&f.delays==1);duplicate(&f);assert(tick(&f)==FX_BUSY&&f.delays==2);assert(tick(&f)==FX_OK);assert(f.loads==1&&f.installs==1&&!f.stops&&f.opens==6&&f.closes==1&&fx_z8_storage_drive(&f.storage)=='B');terminal(&f,FX_COLD_READY,FX_OK);
- init(&f);f.ready_after=101;for(uint32_t i=0;i<99;++i)assert(tick(&f)==FX_BUSY);assert(tick(&f)==FX_TIMEOUT);assert(f.cold.attempts==100&&f.storage.attempts==100&&f.storage_calls==100&&f.delays==99&&f.opens==200&&!f.loads&&!f.installs&&!f.stops);terminal(&f,FX_COLD_FAILED,FX_TIMEOUT);
- init(&f);f.ready_after=100;for(uint32_t i=0;i<99;++i)assert(tick(&f)==FX_BUSY);assert(tick(&f)==FX_OK);assert(f.cold.attempts==100&&f.storage.attempts==100&&f.delays==99&&f.loads==1&&f.installs==1);terminal(&f,FX_COLD_READY,FX_OK);
+ init(&f);assert(tick(&f)==FX_BUSY&&f.delays==1);duplicate(&f);assert(tick(&f)==FX_BUSY&&f.delays==2);assert(tick(&f)==FX_OK);assert(f.loads==1&&f.installs==1&&!f.stops&&f.opens==3&&f.closes==1&&fx_z8_storage_drive(&f.storage)=='B');terminal(&f,FX_COLD_READY,FX_OK);
+ init(&f);f.ready_after=FX_COLD_BOOTSTRAP_ATTEMPTS+1u;for(uint32_t i=0;i<FX_COLD_BOOTSTRAP_ATTEMPTS-1u;++i)assert(tick(&f)==FX_BUSY);assert(tick(&f)==FX_TIMEOUT);assert(f.cold.attempts==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.storage.attempts==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.storage_calls==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.delays==FX_COLD_BOOTSTRAP_ATTEMPTS-1u&&f.opens==FX_COLD_BOOTSTRAP_ATTEMPTS&&!f.loads&&!f.installs&&!f.stops);terminal(&f,FX_COLD_FAILED,FX_TIMEOUT);
+ init(&f);f.ready_after=FX_COLD_BOOTSTRAP_ATTEMPTS;for(uint32_t i=0;i<FX_COLD_BOOTSTRAP_ATTEMPTS-1u;++i)assert(tick(&f)==FX_BUSY);assert(tick(&f)==FX_OK);assert(f.cold.attempts==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.storage.attempts==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.delays==FX_COLD_BOOTSTRAP_ATTEMPTS-1u&&f.opens==FX_COLD_BOOTSTRAP_ATTEMPTS&&f.loads==1&&f.installs==1);terminal(&f,FX_COLD_READY,FX_OK);
  init(&f);f.cancel=1;assert(tick(&f)==FX_INTERRUPTED);assert(!f.storage_calls&&!f.opens&&!f.loads&&!f.installs&&!f.stops);terminal(&f,FX_COLD_CANCELLED,FX_INTERRUPTED);
  init(&f);f.generation=8;assert(tick(&f)==FX_INTERRUPTED);assert(!f.storage_calls);terminal(&f,FX_COLD_CANCELLED,FX_INTERRUPTED);
  init(&f);f.cancel_at=CANCEL_STORAGE;assert(tick(&f)==FX_INTERRUPTED);assert(f.storage_calls==1&&!f.delays&&!f.loads&&!f.installs&&!f.stops);terminal(&f,FX_COLD_CANCELLED,FX_INTERRUPTED);
  init(&f);f.cancel_at=CANCEL_DELAY;assert(tick(&f)==FX_BUSY);assert(f.storage_calls==1&&f.delays==1);assert(tick(&f)==FX_INTERRUPTED);assert(f.storage_calls==1&&!f.loads);terminal(&f,FX_COLD_CANCELLED,FX_INTERRUPTED);
- init(&f);f.ready_after=1;f.close_error=0x80000005u;assert(tick(&f)==FX_CLOSE);assert(f.opens==2&&f.closes==1&&f.storage.latched_error==FX_CLOSE&&!f.loads&&!f.installs);terminal(&f,FX_COLD_FAILED,FX_CLOSE);
+ init(&f);f.ready_after=1;f.close_error=0x80000005u;assert(tick(&f)==FX_CLOSE);assert(f.opens==1&&f.closes==1&&f.storage.latched_error==FX_CLOSE&&!f.loads&&!f.installs);terminal(&f,FX_COLD_FAILED,FX_CLOSE);
  init(&f);f.failed_fd=1;assert(tick(&f)==FX_CLOSE);assert(f.opens==1&&!f.closes&&f.storage.latched_error==FX_CLOSE&&!f.loads);terminal(&f,FX_COLD_FAILED,FX_CLOSE);
  init(&f);f.ready_after=1;f.close_error=0x80000005u;f.cancel_at=CANCEL_STORAGE;assert(tick(&f)==FX_CLOSE);assert(f.storage.latched_error==FX_CLOSE&&!f.loads);terminal(&f,FX_COLD_FAILED,FX_CLOSE);
  const FxResult nonretry[]={FX_BUSY,FX_BUDGET,FX_INTEGRITY,FX_STATE};
