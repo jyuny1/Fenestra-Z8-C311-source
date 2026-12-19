@@ -1445,18 +1445,16 @@ af_dof_hook_text:
     ldr     x10, [x10]
     ldr     x10, [x10, #8]
     add     x10, x10, #0x280             /* x10 = &elem[8] */
-    add     x14, x10, #0x320             /* x14 = &elem[18] */
     ldr     w9, [x8, #8]                 /* keep_dist */
     cmp     w9, #2
     b.ne    .Ltxt_stock
     cmp     w19, #8
     b.ne    .Ltxt_stock
-    /* Left rect for elem[8], default-disable elem[9] & elem[18] */
+    /* Left rect for elem[8], default-disable elem[9] (never touch elem[18]!) */
     ldp     x11, x12, [x8, #0x60]
     stur    x11, [x10, #0x04]
     stur    x12, [x10, #0x14]
     strb    wzr, [x10, #0x51]            /* elem[9].en = 0 */
-    strb    wzr, [x14, #0x01]            /* elem[18].en = 0 */
     str     wzr, [x8, #0xa8]             /* dof_ok = 0 */
     str     wzr, [x8, #0xac]             /* mag_ok = 0 */
     ldr     w15, [x21, #0x31c]           /* w15 = dist_mm */
@@ -1534,11 +1532,11 @@ af_dof_hook_text:
     add     x1, x0, #10                  /* R10 + 10 */
     mul     x0, x0, x1
     mul     x9, x9, x0                   /* k * N100 * R10 * (R10 + 10) */
-    movz    w0, #0x4b40
-    movk    w0, #0x004c, lsl #16         /* 5,000,000 */
+    movz    w0, #0xa120
+    movk    w0, #0x0007, lsl #16         /* 500,000 */
     add     x9, x9, x0
-    lsl     x0, x0, #1                   /* 10,000,000 */
-    udiv    x9, x9, x0                   /* x9 = dof10 (0.1 mm) */
+    lsl     x0, x0, #1                   /* 1,000,000 */
+    udiv    x9, x9, x0                   /* x9 = dof100 (0.01 mm) */
     b       .Ldof_fmt_val
 
     /* Dome Port: 2=HS140(201,172,2680965), 3=NA140(206,171,2652520), 4=D230(338,172,1960784) */
@@ -1578,82 +1576,92 @@ af_dof_hook_text:
     b.le    .Ldof_fmt_inf
     subs    x5, x1, x7                   /* v_inf - v_near */
     b.le    .Ldof_fmt_inf
-    /* sw_10 = (134 * v * v_inf) / (10 * (v_inf - v)) */
+    /* sw_100 = (134 * v * v_inf) / (v_inf - v) -> exact 0.01 mm */
     movz    x0, #134
-    movz    x3, #10
     mul     x6, x6, x1
     mul     x6, x6, x0
-    mul     x4, x4, x3
-    udiv    x6, x6, x4                   /* sw_far_10 */
+    udiv    x6, x6, x4                   /* sw_far_100 */
     mul     x7, x7, x1
     mul     x7, x7, x0
-    mul     x5, x5, x3
-    udiv    x7, x7, x5                   /* sw_near_10 */
-    subs    x9, x6, x7                   /* x9 = dof10 (0.1 mm) */
+    udiv    x7, x7, x5                   /* sw_near_100 */
+    subs    x9, x6, x7                   /* x9 = dof100 (0.01 mm) */
     b.le    .Ldof_fmt_inf
 
+    /* 3-significant-digit auto-format from dof100 (0.01 mm):
+     *   <1000      -> X.XXmm  (dot=1, "mm")
+     *   1000..9999 -> XX.Xmm  (dot=2, "mm")
+     *   10k..99.9k -> XXXmm   (dot=0, "mm")
+     *   100k..999k -> X.XXm   (dot=1, "m")
+     *   >=1,000,000 -> INF */
 .Ldof_fmt_val:
     add     x13, x8, #0x50               /* 0x409C1050 = DoF buffer */
-    movz    x0, #0x86a0
-    movk    x0, #0x0001, lsl #16         /* 100,000 = 10.0m */
+    movz    x0, #0x4240
+    movk    x0, #0x000f, lsl #16         /* 1,000,000 = 10.0m */
     cmp     x9, x0
     b.hs    .Ldof_fmt_inf
     mov     w11, #10
-    cmp     x9, #100
-    b.hs    .Ldof_chk_mm
-    /* < 10.0mm -> "X.Xmm" */
+    mov     w5, #1                       /* w5 = suffix_mm (1="mm", 0="m") */
+    cmp     x9, #1000
+    b.hs    .Ldof_r2
     cmp     x9, #1
     mov     w0, #1
-    csel    x9, x0, x9, lo
-    udiv    w1, w9, w11
-    msub    w2, w1, w11, w9
-    add     w1, w1, #0x30
-    strb    w1, [x13], #1
-    mov     w0, #0x2e                    /* '.' */
-    strb    w0, [x13], #1
-    add     w2, w2, #0x30
-    strb    w2, [x13], #1
-    b       .Ldof_suf_mm
-.Ldof_chk_mm:
+    csel    x9, x0, x9, lo               /* floor 0.01mm */
+    mov     w4, #1                       /* dot after d0 -> X.XXmm */
+    b       .Ldof_emit3
+.Ldof_r2:
     movz    w0, #10000
     cmp     x9, x0
-    b.hs    .Ldof_fmt_m
-    /* 10..999 mm -> "XXmm" or "XXXmm" */
+    b.hs    .Ldof_r3
     add     x9, x9, #5
-    udiv    w9, w9, w11                  /* mm (10..999) */
+    udiv    w9, w9, w11                  /* 100..999 -> XX.Xmm */
+    mov     w4, #2                       /* dot after d1 */
+    b       .Ldof_emit3
+.Ldof_r3:
+    movz    w0, #0x86a0
+    movk    w0, #0x0001, lsl #16         /* 100,000 */
+    cmp     x9, x0
+    b.hs    .Ldof_r4
+    add     x9, x9, #50
     mov     w0, #100
-    udiv    w1, w9, w0                   /* hundreds */
-    msub    w9, w1, w0, w9               /* rem 0..99 */
-    cbz     w1, .Ldof_mm_2d
-    add     w1, w1, #0x30
-    strb    w1, [x13], #1
-.Ldof_mm_2d:
-    udiv    w1, w9, w11                  /* tens */
-    msub    w2, w1, w11, w9              /* ones */
-    add     w1, w1, #0x30
-    strb    w1, [x13], #1
-    add     w2, w2, #0x30
-    strb    w2, [x13], #1
-.Ldof_suf_mm:
-    movz    w0, #0x6d6d                  /* "mm" */
-    strh    w0, [x13], #2
-    strb    wzr, [x13]
-    b       .Ldof_mark_ok
-.Ldof_fmt_m:
-    /* 1.0..9.9 m -> "X.Xm" */
+    udiv    w9, w9, w0                   /* 100..999 -> XXXmm */
+    mov     w4, wzr                      /* no dot */
+    b       .Ldof_emit3
+.Ldof_r4:
     add     x9, x9, #500
     movz    w0, #1000
-    udiv    w9, w9, w0                   /* m10 (10..99) */
-    udiv    w1, w9, w11
-    msub    w2, w1, w11, w9
+    udiv    w9, w9, w0                   /* 100..999 -> X.XXm */
+    mov     w4, #1                       /* dot after d0 */
+    mov     w5, wzr                      /* suffix = "m" */
+.Ldof_emit3:
+    mov     w0, #100
+    udiv    w1, w9, w0                   /* d0 */
+    msub    w9, w1, w0, w9
+    udiv    w2, w9, w11                  /* d1 */
+    msub    w3, w2, w11, w9              /* d2 */
     add     w1, w1, #0x30
     strb    w1, [x13], #1
-    mov     w0, #0x2e
+    cmp     w4, #1
+    b.ne    .Ldof_d1
+    mov     w0, #0x2e                    /* '.' */
     strb    w0, [x13], #1
+.Ldof_d1:
     add     w2, w2, #0x30
     strb    w2, [x13], #1
+    cmp     w4, #2
+    b.ne    .Ldof_d2
+    mov     w0, #0x2e                    /* '.' */
+    strb    w0, [x13], #1
+.Ldof_d2:
+    add     w3, w3, #0x30
+    strb    w3, [x13], #1
+    cbz     w5, .Ldof_suf_m
+    movz    w0, #0x6d6d                  /* "mm" */
+    strh    w0, [x13], #2
+    b       .Ldof_nul
+.Ldof_suf_m:
     mov     w0, #0x6d                    /* 'm' */
     strb    w0, [x13], #1
+.Ldof_nul:
     strb    wzr, [x13]
     b       .Ldof_mark_ok
 .Ldof_fmt_inf:
@@ -1667,44 +1675,82 @@ af_dof_hook_text:
     mov     w0, #1
     str     w0, [x8, #0xa8]              /* dof_ok = 1 */
 
-    /* ---- 3. Push elem[9] (right mag) & elem[18] (center DoF) ---- */
+    /* ---- 3. Combine DoF + dynamic centering spaces + mag into 0x409C10B0 ---- */
 .Ltxt_push:
-    ldr     w0, [x8, #0xac]              /* mag_ok */
-    cbz     w0, .Ltxt_push_dof
+    ldr     w0, [x8, #0xa8]              /* dof_ok */
+    ldr     w1, [x8, #0xac]              /* mag_ok */
+    orr     w2, w0, w1
+    cbz     w2, .Ltxt_restore_regs
+    add     x3, x8, #0xb0                /* combined string buffer @ 0x409C10B0 */
+    mov     x13, x3
+    mov     w4, wzr                      /* w4 = L_d (DoF strlen) */
+    cbz     w0, .Ltxt_cmb_mag
+    add     x11, x8, #0x50               /* copy DoF string */
+.Ltxt_cp_dof:
+    ldrb    w12, [x11], #1
+    cbz     w12, .Ltxt_cmb_sep
+    strb    w12, [x13], #1
+    add     w4, w4, #1
+    b       .Ltxt_cp_dof
+.Ltxt_cmb_sep:
+    cbz     w1, .Ltxt_cmb_nul
+    /* Measure L_m (mag strlen) and pad N_sp = max(2, 16 - L_m - (L_d >> 1)) spaces */
+    add     x11, x8, #0x40
+    mov     w5, wzr
+.Ltxt_len_m:
+    ldrb    w12, [x11], #1
+    cbz     w12, .Ltxt_pad
+    add     w5, w5, #1
+    b       .Ltxt_len_m
+.Ltxt_pad:
+    /* Verified from live EVF/LCD dump: bar cx..right = 126px (EVF) / 194px (LCD)
+     * ≈ 18 space widths; 1 char ≈ 1.75 spaces -> N_sp = 18 - (7*L_m)/4 - L_d.
+     * Example: "0.66mm" (6) + "1:1.0" (5) -> 4 spaces -> DoF center = 362 vs 360! */
+    mov     w12, #7
+    mul     w5, w5, w12
+    lsr     w5, w5, #2                   /* (7 * L_m) / 4 */
+    mov     w12, #18
+    sub     w12, w12, w5
+    sub     w12, w12, w4                 /* 18 - 1.75*L_m - L_d */
+    cmp     w12, #2
+    mov     w5, #2
+    csel    w12, w5, w12, lt
+    mov     w5, #0x20                    /* ' ' */
+.Ltxt_sp_loop:
+    strb    w5, [x13], #1
+    subs    w12, w12, #1
+    b.ne    .Ltxt_sp_loop
+.Ltxt_cmb_mag:
+    cbz     w1, .Ltxt_cmb_nul
+    add     x11, x8, #0x40               /* copy mag string */
+.Ltxt_cp_mag:
+    ldrb    w12, [x11], #1
+    cbz     w12, .Ltxt_cmb_nul
+    strb    w12, [x13], #1
+    b       .Ltxt_cp_mag
+.Ltxt_cmb_nul:
+    strb    wzr, [x13]
+    movz    x10, #0x7ba8
+    movk    x10, #0x42ae, lsl #16        /* reload &elem[8] */
+    ldr     x10, [x10]
+    ldr     x10, [x10, #8]
+    add     x10, x10, #0x280
+    /* If mag_ok == 0 (DoF only, e.g. INF), use stock center rect; else wide right-aligned rect */
+    cbz     w1, .Ltxt_center_only
     ldp     x11, x12, [x8, #0x70]
+    b       .Ltxt_set_e9
+.Ltxt_center_only:
+    ldp     x11, x12, [x8, #0x80]
+.Ltxt_set_e9:
     stur    x11, [x10, #0x54]
     stur    x12, [x10, #0x64]
-    mov     w11, #87                     /* str_id = 87 */
+    mov     w11, #86                     /* verified non-NULL str_id = 86 */
     str     w11, [x10, #0x6c]
     mov     w11, #1
     strb    w11, [x10, #0x51]            /* elem[9].en = 1 */
-    add     x3, x8, #0x40
     mov     w0, #0x1b
     mov     w1, #0x41
     mov     w2, #9
-    mov     w4, #0x38
-    bl      stock_set_hud_text
-    movz    x8, #0x1000
-    movk    x8, #0x409c, lsl #16
-.Ltxt_push_dof:
-    ldr     w0, [x8, #0xa8]              /* dof_ok */
-    cbz     w0, .Ltxt_restore_regs
-    movz    x10, #0x7ba8
-    movk    x10, #0x42ae, lsl #16
-    ldr     x10, [x10]
-    ldr     x10, [x10, #8]
-    add     x14, x10, #0x5a0             /* 18 * 0x50 = 0x5a0 */
-    ldp     x11, x12, [x8, #0x90]        /* DoF elem[18] center EVF, LCD */
-    stur    x11, [x14, #0x04]
-    stur    x12, [x14, #0x14]
-    mov     w11, #86                     /* str_id = 86 (stock elem[18]) */
-    str     w11, [x14, #0x1c]
-    mov     w11, #1
-    strb    w11, [x14, #0x01]            /* elem[18].en = 1 */
-    add     x3, x8, #0x50
-    mov     w0, #0x1b
-    mov     w1, #0x41
-    mov     w2, #18
     mov     w4, #0x38
     bl      stock_set_hud_text
 .Ltxt_restore_regs:
@@ -1723,7 +1769,6 @@ af_dof_hook_text:
     stur    x11, [x10, #0x04]
     stur    x12, [x10, #0x14]
     strb    wzr, [x10, #0x51]            /* elem[9].en = 0 */
-    strb    wzr, [x14, #0x01]            /* elem[18].en = 0 */
     mov     x3, sp
 .Ltxt_out:
     b       stock_dof_text_next

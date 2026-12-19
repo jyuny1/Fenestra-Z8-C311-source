@@ -251,15 +251,13 @@ def build(stock_path, output, llvm, *, foundation_path=None, frontend_path=None)
         exec_img, exec2_img = assemble_exec_page(llvm, work)
         data_buf = bytearray(PAGE)
         # Pre-populate Page 0x41 DoF/stock text rects at DATA_PAGE + 0x60..0x9f
-        struct.pack_into('<4H4H4H4H4H4H4H4H', data_buf, 0x60,
+        struct.pack_into('<4H4H4H4H4H4H', data_buf, 0x60,
             210, 338, 282, 362,  # +0x60: DoF elem[8] EVF (LEFT = dist)
             428, 630, 514, 658,  # +0x68: DoF elem[8] LCD (LEFT = dist)
-            380, 338, 486, 362,  # +0x70: DoF elem[9] EVF (RIGHT = mag)
-            670, 630, 834, 658,  # +0x78: DoF elem[9] LCD (RIGHT = mag)
+            290, 338, 486, 362,  # +0x70: DoF elem[9] EVF (CENTER+RIGHT = DoF + dynamic spaces + mag)
+            525, 630, 834, 658,  # +0x78: DoF elem[9] LCD (CENTER+RIGHT = DoF + dynamic spaces + mag)
             318, 338, 382, 362,  # +0x80: Stock elem[8] EVF (center)
             590, 630, 666, 658,  # +0x88: Stock elem[8] LCD (center)
-            300, 338, 420, 362,  # +0x90: DoF elem[18] EVF (CENTER = DoF mm/m/INF)
-            560, 630, 720, 658,  # +0x98: DoF elem[18] LCD (CENTER = DoF mm/m/INF)
         )
         data_img = bytes(data_buf)
         rec_exec = Patch(IMAGE, EXEC, SLOT, bytes(PAGE), exec_img)
