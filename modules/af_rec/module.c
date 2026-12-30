@@ -29,6 +29,7 @@ enum {
     PREV_PLANE = PREV_W * PREV_H,                    /* 98,304 B */
     PREV_RGB_BYTES = PREV_PLANE * 3u,                /* 294,912 B */
     PREV_YUV_BYTES = PREV_PLANE + (PREV_PLANE / 2u), /* 147,456 B */
+    YUV_SLICE_ROWS = 16u,
     NATIVE_BUF_BYTES = 327680u,                      /* 320 KiB >= 64 align + 0x80 + 294,912 */
     OFF_PATH = 0x000u,
     OFF_DONE = 0x040u,
@@ -211,6 +212,7 @@ enum {
     ST_COPY_PLANE,
     ST_RECHECK_RGBDESC,
     ST_PULL_RGB,
+    ST_CONVERT_YUV,
     ST_CLOSE_FILE,
     ST_WAIT,
     ST_FAULT
@@ -288,6 +290,8 @@ static struct {
     uint32_t plane_idx;
     uint32_t frame_torn;
     uint64_t sample_time_ms;
+    uint32_t yuv_row;
+    uint32_t yuv_dst_off;
 
     /* Queued event after telemetry write */
     uint32_t pending_evt_kind;
@@ -399,8 +403,8 @@ static uint8_t clamp_u8(int32_t v) {
     return (uint8_t)v;
 }
 
-/* Convert 384x256 planar RGB888 (g_rgb_buf) -> YUV420p at dst (147,456 B) */
-static void rgb888p_to_yuv420p(uint8_t *dst) {
+/* Convert [y_start, min(y_start + y_rows, PREV_H)) rows of 384x256 planar RGB888 -> YUV420p */
+static void rgb888p_to_yuv420p_slice(uint8_t *dst, uint32_t y_start, uint32_t y_rows) {
     const uint8_t *r_plane = g_rgb_buf;
     const uint8_t *g_plane = g_rgb_buf + PREV_PLANE;
     const uint8_t *b_plane = g_rgb_buf + (PREV_PLANE * 2u);
@@ -408,16 +412,12 @@ static void rgb888p_to_yuv420p(uint8_t *dst) {
     uint8_t *u_plane = dst + PREV_PLANE;
     uint8_t *v_plane = u_plane + (PREV_PLANE / 4u);
 
-    for (uint32_t i = 0u; i < PREV_PLANE; ++i) {
-        int32_t r = (int32_t)r_plane[i];
-        int32_t g = (int32_t)g_plane[i];
-        int32_t b = (int32_t)b_plane[i];
-        int32_t y = (77 * r + 150 * g + 29 * b) >> 8;
-        y_plane[i] = clamp_u8(y);
-    }
+    uint32_t y_end = (y_start < PREV_H)
+                   ? ((y_rows <= PREV_H - y_start) ? (y_start + y_rows) : PREV_H)
+                   : PREV_H;
+    uint32_t uv_idx = (y_start >> 1u) * (PREV_W >> 1u);
 
-    uint32_t uv_idx = 0u;
-    for (uint32_t y = 0u; y < PREV_H; y += 2u) {
+    for (uint32_t y = y_start; y < y_end; y += 2u) {
         uint32_t row0 = y * PREV_W;
         uint32_t row1 = row0 + PREV_W;
         for (uint32_t x = 0u; x < PREV_W; x += 2u) {
@@ -425,12 +425,28 @@ static void rgb888p_to_yuv420p(uint8_t *dst) {
             uint32_t i01 = i00 + 1u;
             uint32_t i10 = row1 + x;
             uint32_t i11 = i10 + 1u;
-            int32_t r = ((int32_t)r_plane[i00] + (int32_t)r_plane[i01]
-                       + (int32_t)r_plane[i10] + (int32_t)r_plane[i11]) >> 2;
-            int32_t g = ((int32_t)g_plane[i00] + (int32_t)g_plane[i01]
-                       + (int32_t)g_plane[i10] + (int32_t)g_plane[i11]) >> 2;
-            int32_t b = ((int32_t)b_plane[i00] + (int32_t)b_plane[i01]
-                       + (int32_t)b_plane[i10] + (int32_t)b_plane[i11]) >> 2;
+
+            int32_t r00 = (int32_t)r_plane[i00];
+            int32_t g00 = (int32_t)g_plane[i00];
+            int32_t b00 = (int32_t)b_plane[i00];
+            int32_t r01 = (int32_t)r_plane[i01];
+            int32_t g01 = (int32_t)g_plane[i01];
+            int32_t b01 = (int32_t)b_plane[i01];
+            int32_t r10 = (int32_t)r_plane[i10];
+            int32_t g10 = (int32_t)g_plane[i10];
+            int32_t b10 = (int32_t)b_plane[i10];
+            int32_t r11 = (int32_t)r_plane[i11];
+            int32_t g11 = (int32_t)g_plane[i11];
+            int32_t b11 = (int32_t)b_plane[i11];
+
+            y_plane[i00] = clamp_u8((77 * r00 + 150 * g00 + 29 * b00) >> 8);
+            y_plane[i01] = clamp_u8((77 * r01 + 150 * g01 + 29 * b01) >> 8);
+            y_plane[i10] = clamp_u8((77 * r10 + 150 * g10 + 29 * b10) >> 8);
+            y_plane[i11] = clamp_u8((77 * r11 + 150 * g11 + 29 * b11) >> 8);
+
+            int32_t r = (r00 + r01 + r10 + r11) >> 2;
+            int32_t g = (g00 + g01 + g10 + g11) >> 2;
+            int32_t b = (b00 + b01 + b10 + b11) >> 2;
             int32_t u = ((-43 * r - 85 * g + 128 * b) >> 8) + 128;
             int32_t v = ((128 * r - 107 * g - 21 * b) >> 8) + 128;
             u_plane[uv_idx] = clamp_u8(u);
@@ -647,7 +663,7 @@ static void build_event_chunk(uint32_t kind, uint64_t aux, uint32_t flush_all) {
     stage_finish(off, flush_all);
 }
 
-static void build_frame_chunk(void) {
+static void begin_frame_chunk(void) {
     Z8tChunkHeader ch = {
         .type = (uint16_t)Z8T_CHUNK_FRAME,
         .flags = (uint16_t)(st.frame_torn ? Z8T_FRAME_FLAG_TORN : 0u),
@@ -662,8 +678,8 @@ static void build_frame_chunk(void) {
     uint32_t off = stage_begin();
     z_copy(g_stream_buf + off, &ch, (uint32_t)sizeof(ch)); off += (uint32_t)sizeof(ch);
     z_copy(g_stream_buf + off, &fh, (uint32_t)sizeof(fh)); off += (uint32_t)sizeof(fh);
-    rgb888p_to_yuv420p(g_stream_buf + off); off += PREV_YUV_BYTES;
-    stage_finish(off, 0u);
+    st.yuv_dst_off = off;
+    st.yuv_row = 0u;
 }
 /* ---- UI text builders ---- */
 
@@ -1246,10 +1262,22 @@ static void handle_reply(const FxServiceModule *api, const FxServiceReply *r) {
             finish_tick_or_ui();
             return;
         }
-        build_frame_chunk();
-        ++st.frame_count;
-        st.last_frame_ms = st.sample_time_ms;
-        dispatch_stream_or_next(ST_WAIT, 0u);
+        begin_frame_chunk();
+        st.stage = ST_CONVERT_YUV;
+        return;
+
+    case ST_CONVERT_YUV:
+        if (r->result == FX_OK) st.sched_ticket = r->value[0];
+        if (st.mode == MODE_OFF && st.file_open) {
+            st.stage = ST_CLOSE_FILE;
+            return;
+        }
+        if (st.yuv_row >= PREV_H) {
+            stage_finish(st.yuv_dst_off + PREV_YUV_BYTES, 0u);
+            ++st.frame_count;
+            st.last_frame_ms = st.sample_time_ms;
+            dispatch_stream_or_next(ST_WAIT, 0u);
+        }
         return;
 
     case ST_CLOSE_FILE:
@@ -1459,6 +1487,13 @@ static FxResult issue_request(const FxServiceModule *api) {
         return fx_sdk_memory_module(&st.client, api, st.builtins[BI_MEMORY],
                                     st.mem_handle, st.buf_base_off + OFF_DATA,
                                     g_rgb_buf, PREV_RGB_BYTES, 1u);
+
+    case ST_CONVERT_YUV:
+        if (st.yuv_row < PREV_H) {
+            rgb888p_to_yuv420p_slice(g_stream_buf + st.yuv_dst_off, st.yuv_row, YUV_SLICE_ROWS);
+            st.yuv_row += YUV_SLICE_ROWS;
+        }
+        return fx_sdk_wait(&st.client, api, st.builtins[BI_SCHEDULE], st.sched_ticket, 1u);
 
     case ST_CLOSE_FILE:
         return call_u64(api, st.builtins[BI_CARD_CLOSE], (uint64_t)(uint32_t)st.card_fd, 0u, 0u, 0u);

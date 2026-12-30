@@ -36,9 +36,7 @@ stock_st4_dir_near           = 0x40DD0528;
 stock_dof_cursor_next        = 0x403250C8;
 stock_dof_text_next          = 0x4041DA9C;
 stock_set_hud_text           = 0x4041F150;
-stock_trap_release_next      = 0x40FDA910;
-stock_release_allow          = 0x40FD8508;
-stock_release_block          = 0x40FD853C;
+stock_sw2_async              = 0x40FB875C;
 SECTIONS
 {
     . = 0x409C0000;

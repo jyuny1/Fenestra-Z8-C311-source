@@ -68,7 +68,7 @@ HOOK_LIMIT_DIR_FILTER_VA = 0x409C0EF0
 HOOK_LIMIT_FAIL_PARK_VA = 0x409C0F40
 HOOK_LIMIT_ST5_MARGIN_VA = 0x409C00C0
 HOOK_LIMIT_ST5_ES_MASK_VA = 0x409C083C
-HOOK_TRAP_RELEASE_VA = 0x409C3000
+TRAP_LV_TICK_VA = 0x409C3000
 
 HOOK_SITES = (
     ('af_peaking_gate',    0x40F09CF4, bytes.fromhex('a2000034'), HOOK_PEAKING_VA),
@@ -93,7 +93,6 @@ HOOK_SITES = (
     ('limit_st4_dir',          0x40DD0524, bytes.fromhex('a8ffff34'), HOOK_LIMIT_ST4_DIR_VA),
     ('dof_cursor',             0x403250C4, bytes.fromhex('08b14039'), HOOK_DOF_CURSOR_VA),
     ('dof_text',               0x4041DA98, bytes.fromhex('e3030091'), HOOK_DOF_TEXT_VA),
-    ('trap_release_gate',      0x40FDA90C, bytes.fromhex('f40f1ef8'), HOOK_TRAP_RELEASE_VA),
 )
 
 BITS = {'framing': 1, 'prores': 2, 'h265': 4, 'log_colour': 8, 'photo_tools': 16}
@@ -198,7 +197,7 @@ def assemble_exec_page(llvm, work):
         'af_limit_hook_st4_dir': HOOK_LIMIT_ST4_DIR_VA,
         'af_dof_hook_cursor': HOOK_DOF_CURSOR_VA,
         'af_dof_hook_text': HOOK_DOF_TEXT_VA,
-        'af_trap_hook_release_gate': HOOK_TRAP_RELEASE_VA,
+        'af_trap_lv_tick': TRAP_LV_TICK_VA,
     }
     for name, addr in expected.items():
         if syms.get(name) != addr:
