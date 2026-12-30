@@ -36,6 +36,7 @@ RANK = 98
 SLOT = 0x409C0000
 DATA_PAGE = 0x409C1000
 SLOT2 = 0x409C2000
+SLOT3 = 0x409C3000
 LIMIT = SLOT + 0x10000
 PAGE = 4096
 TARGET = bytes.fromhex(STOCK_SHA256)
@@ -49,7 +50,7 @@ HOOK_BAR_VA = 0x409C01B8
 HOOK_LIMIT_ST5_STOP_VA = 0x409C0580
 HOOK_SHOW_VA = 0x409C05A8
 HOOK_DOF_CURSOR_VA = 0x409C05E4
-HOOK_DOF_TEXT_VA = 0x409C204C
+HOOK_DOF_TEXT_VA = 0x409C2064
 HELPER_LIMIT_VA = 0x409C0648
 HOOK_LIMIT_SOFT_BOUNDS_VA = 0x409C06F0
 HOOK_LIMIT_CAF_MIN_VA = 0x409C0718
@@ -67,6 +68,7 @@ HOOK_LIMIT_DIR_FILTER_VA = 0x409C0EF0
 HOOK_LIMIT_FAIL_PARK_VA = 0x409C0F40
 HOOK_LIMIT_ST5_MARGIN_VA = 0x409C00C0
 HOOK_LIMIT_ST5_ES_MASK_VA = 0x409C083C
+HOOK_TRAP_RELEASE_VA = 0x409C3000
 
 HOOK_SITES = (
     ('af_peaking_gate',    0x40F09CF4, bytes.fromhex('a2000034'), HOOK_PEAKING_VA),
@@ -91,6 +93,7 @@ HOOK_SITES = (
     ('limit_st4_dir',          0x40DD0524, bytes.fromhex('a8ffff34'), HOOK_LIMIT_ST4_DIR_VA),
     ('dof_cursor',             0x403250C4, bytes.fromhex('08b14039'), HOOK_DOF_CURSOR_VA),
     ('dof_text',               0x4041DA98, bytes.fromhex('e3030091'), HOOK_DOF_TEXT_VA),
+    ('trap_release_gate',      0x40FDA90C, bytes.fromhex('f40f1ef8'), HOOK_TRAP_RELEASE_VA),
 )
 
 BITS = {'framing': 1, 'prores': 2, 'h265': 4, 'log_colour': 8, 'photo_tools': 16}
@@ -195,21 +198,27 @@ def assemble_exec_page(llvm, work):
         'af_limit_hook_st4_dir': HOOK_LIMIT_ST4_DIR_VA,
         'af_dof_hook_cursor': HOOK_DOF_CURSOR_VA,
         'af_dof_hook_text': HOOK_DOF_TEXT_VA,
+        'af_trap_hook_release_gate': HOOK_TRAP_RELEASE_VA,
     }
     for name, addr in expected.items():
         if syms.get(name) != addr:
             raise ValueError(f'symbol {name} linked at {syms.get(name)} != {addr:#x}')
     raw_bin = work / 'exec.bin'
     raw_bin2 = work / 'exec2.bin'
-    run_tool(llvm, 'llvm-objcopy', '-O', 'binary', '--remove-section=.text.af_exec2', elf, raw_bin)
+    raw_bin3 = work / 'exec3.bin'
+    run_tool(llvm, 'llvm-objcopy', '-O', 'binary', '--remove-section=.text.af_exec2', '--remove-section=.text.af_exec3', elf, raw_bin)
     run_tool(llvm, 'llvm-objcopy', '-O', 'binary', '--only-section=.text.af_exec2', elf, raw_bin2)
+    run_tool(llvm, 'llvm-objcopy', '-O', 'binary', '--only-section=.text.af_exec3', elf, raw_bin3)
     code1 = raw_bin.read_bytes()
     code2 = raw_bin2.read_bytes()
+    code3 = raw_bin3.read_bytes()
     if len(code1) > PAGE:
         raise ValueError(f'EXEC1 image {len(code1)} exceeds 1 page ({PAGE})')
     if len(code2) > PAGE:
         raise ValueError(f'EXEC2 image {len(code2)} exceeds 1 page ({PAGE})')
-    return code1.ljust(PAGE, b'\x00'), code2.ljust(PAGE, b'\x00')
+    if len(code3) > PAGE:
+        raise ValueError(f'EXEC3 image {len(code3)} exceeds 1 page ({PAGE})')
+    return code1.ljust(PAGE, b'\x00'), code2.ljust(PAGE, b'\x00'), code3.ljust(PAGE, b'\x00')
 
 
 def build_frontend(llvm, work):
@@ -248,7 +257,7 @@ def build(stock_path, output, llvm, *, foundation_path=None, frontend_path=None)
     work = output / 'native'
     work.mkdir(parents=True)
     try:
-        exec_img, exec2_img = assemble_exec_page(llvm, work)
+        exec_img, exec2_img, exec3_img = assemble_exec_page(llvm, work)
         data_buf = bytearray(PAGE)
         # Pre-populate Page 0x41 DoF/stock text rects at DATA_PAGE + 0x60..0x9f
         struct.pack_into('<4H4H4H4H4H4H', data_buf, 0x60,
@@ -263,6 +272,7 @@ def build(stock_path, output, llvm, *, foundation_path=None, frontend_path=None)
         rec_exec = Patch(IMAGE, EXEC, SLOT, bytes(PAGE), exec_img)
         rec_data = Patch(IMAGE, WRITE, DATA_PAGE, bytes(PAGE), data_img)
         rec_exec2 = Patch(IMAGE, EXEC, SLOT2, bytes(PAGE), exec2_img)
+        rec_exec3 = Patch(IMAGE, EXEC, SLOT3, bytes(PAGE), exec3_img)
 
         hooks = []
         hook_meta = []
@@ -275,7 +285,7 @@ def build(stock_path, output, llvm, *, foundation_path=None, frontend_path=None)
             hook_meta.append(dict(name=name, address=hex(va), target=hex(target_va),
                                   old=actual.hex(), new=new_word.hex()))
 
-        patches = sorted([rec_exec, rec_data, rec_exec2, *hooks], key=lambda p: (p.kind, p.address))
+        patches = sorted([rec_exec, rec_data, rec_exec2, rec_exec3, *hooks], key=lambda p: (p.kind, p.address))
         for patch in patches:
             validate_record(patch, stock, foundation, candidate=foundation_path is not None)
         check_overlaps(patches)
@@ -312,7 +322,7 @@ def build(stock_path, output, llvm, *, foundation_path=None, frontend_path=None)
             schema=SCHEMA, module=MODULE, version=VERSION, selector=SELECTOR, rank=RANK,
             slot=hex(SLOT), data_page=hex(DATA_PAGE), limit=hex(LIMIT), entry=hex(ENTRY_VA),
             stock_sha256=STOCK_SHA256, requires_id=hex(required), selectors=selectors,
-            records=dict(image=2, hook=len(hooks), total=len(decoded['patches'])),
+            records=dict(image=4, hook=len(hooks), total=len(decoded['patches'])),
             hooks=hook_meta, budget=measured,
             wlm=dict(file=wlm_out.name, bytes=len(bundle), sha256=sha(bundle)),
             physical_qualified=False,

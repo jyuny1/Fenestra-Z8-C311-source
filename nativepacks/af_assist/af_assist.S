@@ -49,6 +49,7 @@ af_assist_init:
     str     wzr, [x9, #0x20]             /* limit_zone = 0 (default OFF) */
     stp     xzr, xzr, [x9, #0x28]        /* cal_word, last_osd_cntpct = 0 */
     str     xzr, [x9, #0x38]             /* last_osd_pos, osd_pos_stable = 0 */
+    stp     xzr, xzr, [x9, #0x100]       /* trap_mode, blocked, fire_cnt, state = 0 */
     dmb     ishst
     str     w11, [x9]                    /* marker last */
 .Lseeded:
@@ -219,9 +220,7 @@ af_assist_hook_bar:
     movk    w13, #0x0727, lsl #16        /* 120000000 = 5 s */
     cmp     x12, x13
     b.ls    .Lbar_cal_lens_chk
-    stlr    xzr, [x15]                   /* standby gap -> UNCALIBRATED */
-    str     wzr, [x14, #0x3c]            /* osd_pos_stable = 0 */
-    b       .Lbar_cal_done
+    b       .Lbar_cal_inval              /* standby gap -> UNCALIBRATED */
 .Lbar_cal_reset:
     stlr    xzr, [x15]                   /* not profiled FTZ -> cal_word = 0 */
     str     xzr, [x14, #0x30]            /* last_osd_cntpct = 0 */
@@ -234,6 +233,7 @@ af_assist_hook_bar:
     ldr     w13, [x8, #0x0c]             /* expected cal_state for this lens */
     cmp     w12, w13
     b.eq    .Lbar_cal_frame
+.Lbar_cal_inval:
     stlr    xzr, [x15]                   /* lens changed -> UNCALIBRATED */
     str     wzr, [x14, #0x3c]            /* osd_pos_stable = 0 */
     b       .Lbar_cal_done
@@ -465,6 +465,7 @@ af_assist_hook_bar:
     b.ne    .Lbar_done
     bl      af_pdaf_dof_meter            /* overwrite bar_pos ONLY; keep real dist_mm */
 .Lbar_done:
+    bl      af_trap_lv_tick
     ldr     x30, [sp, #0x40]
     ldp     x14, x15, [sp, #0x30]
     ldp     x12, x13, [sp, #0x20]
@@ -1413,6 +1414,8 @@ af_assist_set_flags_impl:
     csel    w2, wzr, w2, hi              /* limit_zone: 0..3 */
     cmp     w3, #4
     csel    w3, wzr, w3, hi              /* uw_port: 0=Air,1=Flat,2=HS140,3=NA140,4=D230 */
+    cmp     w4, #3
+    csel    w4, wzr, w4, hi              /* trap_mode: 0=OFF,1=ULTRA,2=STRICT,3=WIDE */
     movz    x9, #0x1000
     movk    x9, #0x409c, lsl #16
     add     x10, x9, #4
@@ -1423,7 +1426,12 @@ af_assist_set_flags_impl:
     stlr    w2, [x10]                    /* limit_zone */
     add     x10, x9, #0xa0
     stlr    w3, [x10]                    /* uw_port */
+    add     x10, x9, #0x100
+    stlr    w4, [x10]                    /* trap_mode */
     orr     x0, x0, x1, lsl #32
+    cbnz    w4, .Lset_flags_ret
+    b       af_trap_force_unlock         /* immediately release lock 0x8 if OFF */
+.Lset_flags_ret:
     ret
     .size af_assist_set_flags_impl, . - af_assist_set_flags_impl
 
@@ -1679,11 +1687,34 @@ af_dof_hook_text:
 .Ltxt_push:
     ldr     w0, [x8, #0xa8]              /* dof_ok */
     ldr     w1, [x8, #0xac]              /* mag_ok */
+    ldr     w15, [x8, #0x10c]            /* trap_state: 0=off, 1=ARMED, 2=FIRE */
     orr     w2, w0, w1
+    orr     w2, w2, w15
     cbz     w2, .Ltxt_restore_regs
     add     x3, x8, #0xb0                /* combined string buffer @ 0x409C10B0 */
     mov     x13, x3
-    mov     w4, wzr                      /* w4 = L_d (DoF strlen) */
+    mov     w4, wzr                      /* w4 = L_d (prefix + DoF strlen) */
+    cbz     w15, .Ltxt_chk_dof
+    cmp     w15, #2
+    b.eq    .Ltxt_tag_fire
+    movz    w12, #0x5254                 /* "TR" */
+    strh    w12, [x13], #2
+    mov     w12, #0x50                   /* 'P' */
+    strb    w12, [x13], #1
+    b       .Ltxt_tag_sp
+.Ltxt_tag_fire:
+    movz    w12, #0x4946                 /* "FI" */
+    strh    w12, [x13], #2
+    mov     w12, #0x52                   /* 'R' */
+    strb    w12, [x13], #1
+.Ltxt_tag_sp:
+    add     w4, w4, #3
+    orr     w2, w0, w1
+    cbz     w2, .Ltxt_cmb_nul
+    mov     w12, #0x20                   /* ' ' */
+    strb    w12, [x13], #1
+    add     w4, w4, #1
+.Ltxt_chk_dof:
     cbz     w0, .Ltxt_cmb_mag
     add     x11, x8, #0x50               /* copy DoF string */
 .Ltxt_cp_dof:
@@ -1819,3 +1850,303 @@ af_dof_hook_cursor:
 .Lcur_done:
     b       stock_dof_cursor_next
     .size af_dof_hook_cursor, . - af_dof_hook_cursor
+
+
+/* =========================================================================
+ * EXEC3 page (0x409C3000..0x409C3FFF): Optical Trap Focus (zero motor write)
+ * =========================================================================
+ * Runtime state on DATA_PAGE (0x409C1000):
+ *   +0x100: uint32_t trap_mode     (0=OFF, 1=ULTRA ±10um*F, 2=STRICT ±15um*F, 3=WIDE ±25um*F)
+ *   +0x104: uint32_t trap_blocked  (0=unlocked, 1=currently holding release lock 0x8)
+ *   +0x108: uint32_t trap_fire_cnt (blocked -> in-focus allow transitions)
+ *   +0x10c: uint32_t trap_state    (0=OFF/IDLE, 1=ARMED, 2=FIRE)
+ *
+ * Hook from 0x40FDA90C (preimage: str x20, [sp, #-32]! = f40f1ef8).
+ * Native Nikon Z8 C:3.11 shutter-release lock evaluator:
+ *   - 0x40FD8508(0x8): clear release-lock bit 0x8 (ALLOW shutter release)
+ *   - 0x40FD853C(0x8): set   release-lock bit 0x8 (BLOCK shutter release)
+ * In MF mode + still photo pipeline with Trap Focus enabled, holding full
+ * shutter waits while out-of-focus and fires the instant PDAF |defocus| <= D_thr.
+ * S / CL / CH drive cadence is handled natively by the camera body. */
+    .section .text.af_exec3, "ax", %progbits
+    .balign 4
+    .global af_trap_hook_release_gate
+    .type af_trap_hook_release_gate, %function
+af_trap_hook_release_gate:
+    stp     x0, x30, [sp, #-16]!
+    bl      af_trap_eval                 /* w0: 0=stock, 1=ALLOW, 2=BLOCK */
+    mov     w8, w0
+    ldp     x0, x30, [sp], #16
+    movz    x9, #0x1000
+    movk    x9, #0x409c, lsl #16
+    cbz     w8, .Ltrap_stock
+    cmp     w8, #1
+    b.eq    .Ltrap_gate_allow
+    /* BLOCK (w8 == 2) */
+    mov     w11, #1
+    add     x10, x9, #0x104
+    stlr    w11, [x10]                   /* trap_blocked = 1 */
+    dmb     ish
+    add     x10, x9, #0x100
+    ldar    w10, [x10]                   /* re-check trap_mode */
+    cbz     w10, .Ltrap_gate_abort_allow
+    str     w11, [x9, #0x10c]            /* trap_state = 1 (ARMED) */
+    stp     x29, x30, [sp, #-16]!
+    mov     w0, #8
+    bl      stock_release_block          /* 0x40FD853C(0x8) */
+    ldp     x29, x30, [sp], #16
+    movz    x9, #0x1000
+    movk    x9, #0x409c, lsl #16
+    add     x10, x9, #0x100
+    ldar    w10, [x10]                   /* re-check trap_mode after block */
+    cbz     w10, .Ltrap_gate_abort_allow
+    ret
+.Ltrap_gate_abort_allow:
+    str     wzr, [x9, #0x10c]            /* trap_state = 0 */
+    stp     x29, x30, [sp, #-16]!
+    bl      af_trap_clear_blocked        /* w11 = old trap_blocked */
+    ldp     x29, x30, [sp], #16
+    mov     w0, #8
+    b       stock_release_allow          /* 0x40FD8508(0x8) */
+.Ltrap_gate_allow:
+    mov     w10, #2
+    str     w10, [x9, #0x10c]            /* trap_state = 2 (FIRE) */
+    stp     x29, x30, [sp, #-16]!
+    bl      af_trap_clear_blocked        /* w11 = old trap_blocked; preserves x9 */
+    ldp     x29, x30, [sp], #16
+    cbz     w11, .Ltrap_gate_allow_go
+    ldr     w10, [x9, #0x108]
+    add     w10, w10, #1
+    str     w10, [x9, #0x108]            /* trap_fire_cnt++ */
+.Ltrap_gate_allow_go:
+    mov     w0, #8
+    b       stock_release_allow          /* 0x40FD8508(0x8) */
+.Ltrap_stock:
+    str     wzr, [x9, #0x10c]            /* trap_state = 0 */
+    add     x10, x9, #0x104
+.Ltrap_stock_clr:
+    ldaxr   w11, [x10]
+    cbz     w11, .Ltrap_stock_zero
+    stlxr   w12, wzr, [x10]
+    cbnz    w12, .Ltrap_stock_clr
+    stp     x0, x30, [sp, #-16]!
+    mov     w0, #8
+    bl      stock_release_allow
+    ldp     x0, x30, [sp], #16
+    b       .Ltrap_stock_next
+.Ltrap_stock_zero:
+    clrex
+.Ltrap_stock_next:
+    str     x20, [sp, #-32]!             /* replaced instruction at 0x40FDA90C */
+    b       stock_trap_release_next      /* 0x40FDA910 */
+    .size af_trap_hook_release_gate, . - af_trap_hook_release_gate
+
+
+/* Pure evaluator: returns w0 = 0 (inactive/passthrough), 1 (ALLOW), 2 (BLOCK).
+ * Clobbers ONLY x0, x8..x12 (saves x30 in x12 across af_get_live_n100). */
+    .balign 4
+    .global af_trap_eval
+    .type af_trap_eval, %function
+af_trap_eval:
+    mov     x12, x30
+    movz    x8, #0x1100
+    movk    x8, #0x409c, lsl #16         /* &trap_mode */
+    ldar    w0, [x8]
+    cbz     w0, .Lte_off
+    cmp     w0, #3
+    b.hi    .Lte_off
+    /* Still photo pipeline only (0x0A03BD0628 == 0; excludes Movie=1, HSFC=2) */
+    movz    x8, #0x0628
+    movk    x8, #0x03bd, lsl #16
+    movk    x8, #0x000a, lsl #32
+    ldr     w9, [x8]
+    cbnz    w9, .Lte_off
+    /* Stock release-override flag (0x0A03BD05BC == 0) */
+    movz    x8, #0x05bc
+    movk    x8, #0x03bd, lsl #16
+    movk    x8, #0x000a, lsl #32
+    ldr     w9, [x8]
+    cbnz    w9, .Lte_off
+    /* MF mode only (0x0A03D4849C == 0; 1=AF-S, 2=AF-C) */
+    movz    x8, #0x849c
+    movk    x8, #0x03d4, lsl #16
+    movk    x8, #0x000a, lsl #32
+    ldr     w9, [x8]
+    cbnz    w9, .Lte_off
+    /* Save trap_mode in w8, read live PDAF defocus at 0x0A037DBF50 */
+    mov     w8, w0
+    movz    x9, #0xbf50
+    movk    x9, #0x037d, lsl #16
+    movk    x9, #0x000a, lsl #32
+    ldr     w0, [x9]                     /* signed defocus (nm) */
+    ldr     w10, [x9, #0x1c]             /* validity: 0=defoc, 1=in-focus, 3=invalid */
+    cmp     w10, #2
+    b.hs    .Lte_block
+    eor     w10, w0, #0x7fffffff
+    cbz     w10, .Lte_block
+    /* Get live F-number N100 (clobbers ONLY x9..x11; preserves w0, w8, x12) */
+    bl      af_get_live_n100             /* w9 = N100 or 0 */
+    cbz     w9, .Lte_block
+    /* Select tolerance coeff: 1=100 (±10um*F), 2=150 (±15um*F), 3=250 (±25um*F) */
+    mov     w10, #100
+    mov     w11, #150
+    cmp     w8, #2
+    csel    w10, w11, w10, eq
+    mov     w11, #250
+    cmp     w8, #3
+    csel    w10, w11, w10, eq
+    mul     w9, w9, w10                  /* D_thr_nm = N100 * coeff */
+    cmp     w0, #0
+    cneg    w10, w0, mi                  /* |defocus| */
+    cmp     w10, w9
+    b.hi    .Lte_block
+    mov     w0, #1                       /* ALLOW / IN FOCUS */
+    ret     x12
+.Lte_block:
+    mov     w0, #2                       /* BLOCK / OUT OF FOCUS */
+    ret     x12
+.Lte_off:
+    mov     w0, wzr                      /* PASSTHROUGH / INACTIVE */
+    ret     x12
+    .size af_trap_eval, . - af_trap_eval
+
+
+/* LiveView 30-60 Hz tick called from af_assist_hook_bar (.Lbar_done).
+ * Caller already saved x8..x15 and x30; we preserve x0..x7, x16..x18, x30
+ * across any stock_release_allow / stock_release_block call. */
+    .balign 4
+    .global af_trap_lv_tick
+    .type af_trap_lv_tick, %function
+af_trap_lv_tick:
+    movz    x8, #0x1000
+    movk    x8, #0x409c, lsl #16
+    ldr     w9, [x8, #0x100]             /* trap_mode */
+    ldr     w10, [x8, #0x104]            /* trap_blocked */
+    orr     w11, w9, w10
+    cbnz    w11, .Ltick_active
+    str     wzr, [x8, #0x10c]            /* trap_state = 0 */
+    ret
+.Ltick_active:
+    sub     sp, sp, #0x60
+    stp     x0, x1, [sp, #0x00]
+    stp     x2, x3, [sp, #0x10]
+    stp     x4, x5, [sp, #0x20]
+    stp     x6, x7, [sp, #0x30]
+    stp     x16, x17, [sp, #0x40]
+    stp     x18, x30, [sp, #0x50]
+    bl      af_trap_eval                 /* w0: 0=off, 1=allow, 2=block */
+    movz    x8, #0x1000
+    movk    x8, #0x409c, lsl #16
+    cbz     w0, .Ltick_off
+    cmp     w0, #1
+    b.eq    .Ltick_allow
+    /* BLOCK */
+    add     x9, x8, #0x104               /* &trap_blocked */
+    mov     w11, #1
+.Ltick_blk_acq:
+    ldaxr   w10, [x9]
+    cbnz    w10, .Ltick_blk_already
+    stlxr   w12, w11, [x9]
+    cbnz    w12, .Ltick_blk_acq
+    dmb     ish
+    add     x9, x8, #0x100               /* &trap_mode */
+    ldar    w10, [x9]
+    cbz     w10, .Ltick_blk_abort
+    str     w11, [x8, #0x10c]            /* trap_state = 1 (ARMED) */
+    mov     w0, #8
+    bl      stock_release_block
+    movz    x8, #0x1000
+    movk    x8, #0x409c, lsl #16
+    add     x9, x8, #0x100
+    ldar    w10, [x9]                    /* re-check trap_mode after block */
+    cbnz    w10, .Ltick_done
+    str     wzr, [x8, #0x10c]            /* trap_state = 0 */
+    bl      af_trap_clear_blocked
+    mov     w0, #8
+    bl      stock_release_allow
+    b       .Ltick_done
+.Ltick_blk_already:
+    clrex
+    str     w11, [x8, #0x10c]            /* trap_state = 1 (ARMED) */
+    b       .Ltick_done
+.Ltick_blk_abort:
+    str     wzr, [x8, #0x10c]            /* trap_state = 0 */
+    bl      af_trap_clear_blocked        /* w11 = old trap_blocked */
+    cbz     w11, .Ltick_done
+    mov     w0, #8
+    bl      stock_release_allow
+    b       .Ltick_done
+.Ltick_allow:
+    mov     w10, #2
+    str     w10, [x8, #0x10c]            /* trap_state = 2 (FIRE) */
+    bl      af_trap_clear_blocked        /* w11 = old trap_blocked; preserves x8 */
+    cbz     w11, .Ltick_done
+    ldr     w10, [x8, #0x108]
+    add     w10, w10, #1
+    str     w10, [x8, #0x108]            /* trap_fire_cnt++ */
+    mov     w0, #8
+    bl      stock_release_allow
+    b       .Ltick_done
+.Ltick_off:
+    str     wzr, [x8, #0x10c]            /* trap_state = 0 */
+    bl      af_trap_clear_blocked        /* w11 = old trap_blocked */
+    cbz     w11, .Ltick_done
+    mov     w0, #8
+    bl      stock_release_allow
+.Ltick_done:
+    ldp     x18, x30, [sp, #0x50]
+    ldp     x16, x17, [sp, #0x40]
+    ldp     x6, x7, [sp, #0x30]
+    ldp     x4, x5, [sp, #0x20]
+    ldp     x2, x3, [sp, #0x10]
+    ldp     x0, x1, [sp, #0x00]
+    add     sp, sp, #0x60
+    ret
+    .size af_trap_lv_tick, . - af_trap_lv_tick
+
+
+/* Tail-called by af_assist_set_flags_impl when trap_mode is set to 0 (OFF).
+ * Preserves x0 return value and immediately releases lock bit 0x8 if held. */
+    .balign 4
+    .global af_trap_force_unlock
+    .type af_trap_force_unlock, %function
+af_trap_force_unlock:
+    dmb     ish                          /* order trap_mode = 0 stlr before trap_blocked read */
+    movz    x9, #0x1000
+    movk    x9, #0x409c, lsl #16
+    str     wzr, [x9, #0x10c]            /* trap_state = 0 */
+    add     x10, x9, #0x104
+.Lfu_clr_loop:
+    ldaxr   w11, [x10]
+    cbz     w11, .Lfu_clr_zero
+    stlxr   w12, wzr, [x10]
+    cbnz    w12, .Lfu_clr_loop
+    stp     x0, x30, [sp, #-16]!
+    mov     w0, #8
+    bl      stock_release_allow
+    ldp     x0, x30, [sp], #16
+    ret
+.Lfu_clr_zero:
+    clrex
+    ret
+    .size af_trap_force_unlock, . - af_trap_force_unlock
+
+
+/* Atomically swap trap_blocked (0x409C1104) to 0.
+ * Returns previous value in w11. Clobbers ONLY x10..x12. */
+    .balign 4
+    .global af_trap_clear_blocked
+    .type af_trap_clear_blocked, %function
+af_trap_clear_blocked:
+    movz    x10, #0x1104
+    movk    x10, #0x409c, lsl #16
+.Lcb_loop:
+    ldaxr   w11, [x10]
+    cbz     w11, .Lcb_zero
+    stlxr   w12, wzr, [x10]
+    cbnz    w12, .Lcb_loop
+    ret
+.Lcb_zero:
+    clrex
+    ret
+    .size af_trap_clear_blocked, . - af_trap_clear_blocked

@@ -22,7 +22,7 @@
 #define PTR_HI               UINT64_C(0x0A80000000)
 
 enum {
-    AF_ASSIST_ROWS = 4u,
+    AF_ASSIST_ROWS = 5u,
     ICON_STOCK_ENTRIES = 6242u,
     ICON_ENTRY_BYTES = 24u,
     ICON_TBL_BYTES = ICON_STOCK_ENTRIES * ICON_ENTRY_BYTES, /* 149808 B */
@@ -62,7 +62,8 @@ static const char *const row_labels[AF_ASSIST_ROWS] = {
     "AF Focus Peaking",
     "Keep Focus Dist",
     "Focus Limiter",
-    "UW Port"
+    "UW Port",
+    "Trap Focus"
 };
 static const char *const dist_short[3] = {
     "OFF", "DST", "DOF"
@@ -76,11 +77,14 @@ static const char *const limit_short_60[4] = {
 static const char *const limit_short_815[4] = {
     "OFF", "HYP", "BND", "INF"
 };
+static const char *const trap_short[4] = {
+    "OFF", "ULT", "STR", "WDE"
+};
 
 static const FxBindingInfo flags_binding_info = {
     .name = "af_assist.flags", .kind = FX_BIND_TABLE, .abi = FX_CALL_BYTES,
     .version = 1u, .flags = FX_BIND_READ, .capabilities = FX_SDK_BINDING,
-    .bytes = 164u, .address = AF_ASSIST_FLAGS_ADDR
+    .bytes = 272u, .address = AF_ASSIST_FLAGS_ADDR
 };
 static const FxBindingInfo set_binding_info = {
     .name = "af_assist.set", .kind = FX_BIND_FUNCTION, .abi = FX_CALL_AAPCS64,
@@ -121,6 +125,7 @@ static uint32_t dist_mm = UINT32_MAX, last_dist_mm = UINT32_MAX;
 static uint32_t lens_fl, last_fl;
 static int32_t lens_pos, last_pos;
 static uint32_t raw_bar, last_raw_bar, synth_bar, last_bar;
+static uint32_t trap_fire_cnt, last_trap_fire_cnt;
 static uint32_t status_pending, status_shown, lens_pending, lens_shown;
 static uint32_t shown[AF_ASSIST_ROWS], revision[AF_ASSIST_ROWS];
 
@@ -190,6 +195,15 @@ static void status_text(char *out) {
     }
     at = append_str(out, at, cap, " P:");
     at = append_str(out, at, cap, port_short[flags_val[3] <= 4u ? flags_val[3] : 0u]);
+    if (flags_val[4] > 0u) {
+        at = append_str(out, at, cap, " TF:");
+        at = append_str(out, at, cap, trap_short[flags_val[4] <= 3u ? flags_val[4] : 0u]);
+        if (trap_fire_cnt > 0u) {
+            at = append_str(out, at, cap, "(");
+            at = append_u32(out, at, cap, trap_fire_cnt);
+            at = append_str(out, at, cap, ")");
+        }
+    }
     if (dist_ok) {
         at = append_str(out, at, cap, " D:");
         if (dist_mm == UINT32_MAX) {
@@ -340,20 +354,22 @@ static FxResult take(const FxServiceReply *r) {
         if (unavailable) start_rows(); else stage = READ_FLAGS;
     } else if (stage == READ_FLAGS) {
         if (result != FX_OK) return result;
-        if (r->bytes != 164u) return FX_INTEGRITY;
-        uint32_t raw[41];
+        if (r->bytes != 272u) return FX_INTEGRITY;
+        uint32_t raw[68];
         memcpy(raw, r->data, sizeof(raw));
         if (raw[0] == AF_ASSIST_MARKER) {
             flags_val[0] = raw[1] & 1u;
             flags_val[1] = raw[2] <= 2u ? raw[2] : 0u;
             flags_val[2] = raw[8] <= 3u ? raw[8] : 0u;
             flags_val[3] = raw[40] <= 4u ? raw[40] : 0u;
+            flags_val[4] = raw[64] <= 3u ? raw[64] : 0u;
             active_lens = raw[9];
             raw_bar = raw[3];
             synth_bar = raw[7];
+            trap_fire_cnt = raw[66];
         } else {
-            flags_val[0] = 0u; flags_val[1] = 0u; flags_val[2] = 0u; flags_val[3] = 0u;
-            active_lens = 0u; raw_bar = 0u; synth_bar = 0u;
+            flags_val[0] = 0u; flags_val[1] = 0u; flags_val[2] = 0u; flags_val[3] = 0u; flags_val[4] = 0u;
+            active_lens = 0u; raw_bar = 0u; synth_bar = 0u; trap_fire_cnt = 0u;
         }
         if (active_lens != last_active_lens) {
             shown[2] = 0u;
@@ -363,7 +379,8 @@ static FxResult take(const FxServiceReply *r) {
         }
         if (!status_shown || flags_val[0] != last_flags[0] ||
             flags_val[1] != last_flags[1] || flags_val[2] != last_flags[2] ||
-            flags_val[3] != last_flags[3]) {
+            flags_val[3] != last_flags[3] || flags_val[4] != last_flags[4] ||
+            trap_fire_cnt != last_trap_fire_cnt) {
             status_pending = 1u;
         }
         if (!lens_shown || synth_bar != last_bar || raw_bar != last_raw_bar) lens_pending = 1u;
@@ -570,6 +587,8 @@ static FxResult take(const FxServiceReply *r) {
         last_flags[1] = flags_val[1];
         last_flags[2] = flags_val[2];
         last_flags[3] = flags_val[3];
+        last_flags[4] = flags_val[4];
+        last_trap_fire_cnt = trap_fire_cnt;
         stage = lens_pending ? LENS_ROW : POLL;
     } else if (stage == LENS_ROW) {
         if (result != FX_OK) return result;
@@ -602,7 +621,7 @@ static FxResult take(const FxServiceReply *r) {
         if (i == 2u && active_lens != 2u && active_lens != 3u) {
             return FX_OK;
         }
-        uint32_t max_val = (i == 3u) ? 4u : (i == 2u) ? 3u : (i == 1u) ? 2u : 1u;
+        uint32_t max_val = (i == 4u) ? 3u : (i == 3u) ? 4u : (i == 2u) ? 3u : (i == 1u) ? 2u : 1u;
         if (event.value > max_val) {
             return FX_OK;
         }
@@ -643,7 +662,7 @@ static FxResult submit(const FxServiceModule *api) {
     if (stage == OPEN_MACH) return fx_sdk_open(&client, api, "core.machine", 1u);
     if (stage == DECLARE_MEMCPY) return fx_sdk_declare(&client, api, &memcpy_binding_info);
     if (stage == OPEN_MEMCPY) return fx_sdk_open(&client, api, memcpy_binding_info.name, 1u);
-    if (stage == READ_FLAGS) return fx_sdk_platform(&client, api, FX_BIND_COPY, flags_lease, 0u, 164u, 0, 0u);
+    if (stage == READ_FLAGS) return fx_sdk_platform(&client, api, FX_BIND_COPY, flags_lease, 0u, 272u, 0, 0u);
     if (stage == READ_DIST) return fx_sdk_platform(&client, api, FX_BIND_COPY, dist_lease, 0u, 8u, 0, 0u);
     if (stage == READ_POS) return fx_sdk_platform(&client, api, FX_BIND_COPY, pos_lease, 0u, 8u, 0, 0u);
     if (stage == POLL) return fx_sdk_events(&client, api);
@@ -738,6 +757,7 @@ static FxResult submit(const FxServiceModule *api) {
         uint32_t next1 = pick_row == 1u ? pick_value : flags_val[1];
         uint32_t next2 = pick_row == 2u ? pick_value : flags_val[2];
         uint32_t next3 = pick_row == 3u ? pick_value : flags_val[3];
+        uint32_t next4 = pick_row == 4u ? pick_value : flags_val[4];
         FxNativeCallFrame frame;
         memset(&frame, 0, sizeof(frame));
         frame.abi = 1u;
@@ -746,6 +766,7 @@ static FxResult submit(const FxServiceModule *api) {
         frame.integer[1] = next1;
         frame.integer[2] = next2;
         frame.integer[3] = next3;
+        frame.integer[4] = next4;
         return fx_sdk_call_frame(&client, api, set_lease, &frame);
     }
     FxUiControl c = {
@@ -798,6 +819,14 @@ static FxResult submit(const FxServiceModule *api) {
             text(c.options[2], "HS140");
             text(c.options[3], "NA140");
             text(c.options[4], "D230");
+        } else if (row_index == 4u) {
+            if (!unavailable) c.flags |= FX_UI_ENABLED;
+            text(c.label, row_labels[row_index]);
+            c.option_count = 4u;
+            text(c.options[0], "OFF");
+            text(c.options[1], "Ultra");
+            text(c.options[2], "Strict");
+            text(c.options[3], "Wide");
         } else if (row_index == 1u) {
             if (!unavailable) c.flags |= FX_UI_ENABLED;
             text(c.label, row_labels[row_index]);

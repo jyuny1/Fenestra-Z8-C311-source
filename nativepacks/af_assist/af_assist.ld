@@ -36,6 +36,9 @@ stock_st4_dir_near           = 0x40DD0528;
 stock_dof_cursor_next        = 0x403250C8;
 stock_dof_text_next          = 0x4041DA9C;
 stock_set_hud_text           = 0x4041F150;
+stock_trap_release_next      = 0x40FDA910;
+stock_release_allow          = 0x40FD8508;
+stock_release_block          = 0x40FD853C;
 SECTIONS
 {
     . = 0x409C0000;
@@ -94,5 +97,7 @@ SECTIONS
     .text.af_limit_hook_fail_park : { *(.text.af_limit_hook_fail_park) }
     . = 0x409C2000;
     .text.af_exec2 : { *(.text.af_exec2) }
+    . = 0x409C3000;
+    .text.af_exec3 : { *(.text.af_exec3) }
     /DISCARD/ : { *(.comment) *(.note.GNU-stack) *(.eh_frame) }
 }
