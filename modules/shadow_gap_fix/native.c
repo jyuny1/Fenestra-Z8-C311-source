@@ -7,7 +7,7 @@
 #ifdef SGF_FXLOG
 #include "fenestra_fxlog.h"
 
-FXLOG_DEFINE("shadow_gap_fix", 14, 64, 6, SGF_BUILD_ID, 2);
+FXLOG_DEFINE("shadow_gap_fix", 14, 64, 6, SGF_BUILD_ID, 3);
 
 enum {
     BEAT_PPC_GAIN = 0,
@@ -71,7 +71,7 @@ _Static_assert(sizeof(SgfSharedState) == 128u, "SgfSharedState must be 128 bytes
 __attribute__((section(".sgf.state"), used))
 SgfSharedState sgf_state = {
     .magic = SGF_MAGIC,
-    .mode = SGF_MODE_EQUALIZE,
+    .mode = SGF_MODE_BYPASS,
 };
 
 static _Atomic uint32_t gate;
@@ -225,7 +225,7 @@ void fx_sgf_hook_ppc_gain(uintptr_t ppc_ctx, volatile uint32_t *cra_buf) {
              * resume while a just-captured S/CL/CH still is still finishing Hooks 3/4/5. */
             __atomic_store_n(&sgf_state.wb_comp_active, 0u, __ATOMIC_RELEASE);
         }
-        if (mode == SGF_MODE_EQUALIZE) {
+        if (mode == SGF_MODE_EQUALIZE || mode == SGF_MODE_BYPASS) {
             uint32_t idx = *(const volatile uint32_t *)ppc_ctx;
             if ((uint32_t)(idx - 1u) < 0x14u && pipe_mode == 2u) {
                 uint32_t gr_ctx = *(const volatile uint32_t *)(ppc_ctx + 0x14cu);
@@ -279,7 +279,7 @@ uint32_t fx_sgf_hook_cra_write(uintptr_t ppc_ctx) {
         if (mode >= SGF_MODE_UNITY && mode <= SGF_MODE_BYPASS) {
             apply = 1;
         }
-    } else if (ppc_ctx == LV_PPC_CTX && mode == SGF_MODE_EQUALIZE) {
+    } else if (ppc_ctx == LV_PPC_CTX && (mode == SGF_MODE_EQUALIZE || mode == SGF_MODE_BYPASS)) {
         uint32_t idx = *(const volatile uint32_t *)ppc_ctx;
         uint32_t pipe_mode = *(const volatile uint32_t *)(uintptr_t)PIPE_MODE_ADDR;
         if ((uint32_t)(idx - 1u) < 0x14u && pipe_mode == 2u) {

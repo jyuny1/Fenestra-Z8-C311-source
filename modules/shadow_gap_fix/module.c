@@ -178,7 +178,7 @@ static FxResult take(const FxServiceReply *r) {
                 uint32_t nwb = read_u32_le(buf + 0x3C) + read_u32_le(buf + 0x40);
                 uint32_t n6 = read_u32_le(buf + 0x44);
 
-                mode_val = nm <= 3u ? nm : 2u;
+                mode_val = nm <= 3u ? nm : 3u;
                 if (!status_shown || n1 != h1_cnt || n2 != h2_cnt ||
                     nwb != wb_cnt || n6 != h6_cnt) {
                     status_pending = 1u;
