@@ -6,7 +6,7 @@
  *   +0x04: uint32_t af_peaking  (0 = stock MF/M-A only, 1 = allow in AF modes)
  *   +0x08: uint32_t keep_dist   (0 = stock, 1 = keep focus distance OSD on)
  *   +0x20: uint32_t limit_zone  (0 = OFF, 1..3 = lens-specific limiter zone)
- *   +0x24: uint32_t active_lens_id (0 = other, 2 = 60mm, 3 = 8-15mm, 4 = 8-15+1.4x)
+ *   +0x24: uint32_t active_lens_id (0 = other, 2 = 60mm, 3 = 8-15mm, 4 = 8-15+1.4x, 5 = Z MC 50mm)
  *   +0x28: uint64_t cal_word    (profiled FTZ lenses; atomic)
  *            [31:0]  int32_t  pos_offset  (P_canon = POS - pos_offset)
  *            [63:32] uint32_t cal_state   (0 = UNCALIBRATED,
@@ -43,12 +43,12 @@ af_assist_init:
     cmp     w10, w11
     b.eq    .Lseeded
     mov     w12, #1
-    str     w12, [x9, #4]                /* af_peaking = 1 (default ON) */
-    str     w12, [x9, #8]                /* keep_dist  = 1 (default ON) */
+    stp     w12, w12, [x9, #4]           /* af_peaking = 1, keep_dist = 1 (default ON) */
     stp     xzr, xzr, [x9, #0x10]        /* last_fl, pos_min, pos_max, last_bar = 0 */
-    str     wzr, [x9, #0x20]             /* limit_zone = 0 (default OFF) */
+    str     xzr, [x9, #0x20]             /* limit_zone = 0, active_lens_id = 0 */
     stp     xzr, xzr, [x9, #0x28]        /* cal_word, last_osd_cntpct = 0 */
     str     xzr, [x9, #0x38]             /* last_osd_pos, osd_pos_stable = 0 */
+    str     wzr, [x9, #0xa4]             /* z50_lim_applied = 0 */
     stp     xzr, xzr, [x9, #0x100]       /* trap_mode, blocked, fire_cnt, state = 0 */
     dmb     ishst
     str     w11, [x9]                    /* marker last */
@@ -206,7 +206,8 @@ af_assist_hook_bar:
     str     x8, [sp, #0x48]              /* save profile_ptr for Part 2 */
     b       .Lbar_cal_time
 .Lbar_no_profile:
-    str     wzr, [x14, #0x24]            /* active_lens_id = 0 */
+    bl      af_z50mc_detect              /* w8 = 5 if Z MC 50mm f/2.8, else 0 */
+    str     w8, [x14, #0x24]             /* active_lens_id */
 .Lbar_tc_pending:
     str     xzr, [sp, #0x48]             /* no active LUT profile for Part 2 */
     b       .Lbar_cal_reset
@@ -313,6 +314,7 @@ af_assist_hook_bar:
     stlxr   w11, x13, [x15]
     cbnz    w11, .Lbar_slide_loop
 .Lbar_cal_done:
+    bl      af_z50mc_sync_native_lim     /* sync Z-mount native limiter DRAM state */
 
     /* Part 2: HUD bar and distance synthesis */
     ldrb    w8, [x22, #0x2cf]            /* raw stock bar_pos */
@@ -337,8 +339,7 @@ af_assist_hook_bar:
     ldr     w15, [x14, #0x10]            /* last_fl */
     cmp     w8, w15
     b.ne    .Lbar_new_lens
-    ldr     w8, [x14, #0x14]             /* w8  = pos_min */
-    ldr     w15, [x14, #0x18]            /* w15 = pos_max */
+    ldp     w8, w15, [x14, #0x14]        /* w8 = pos_min, w15 = pos_max */
     b       .Lbar_expand
 .Lbar_new_lens:
     str     w8, [x14, #0x10]             /* save last_fl */
@@ -349,8 +350,7 @@ af_assist_hook_bar:
     csel    w8, w9, w8, lt               /* pos_min = min(pos_min, POS) */
     cmp     w9, w15
     csel    w15, w9, w15, gt             /* pos_max = max(pos_max, POS) */
-    str     w8, [x14, #0x14]
-    str     w15, [x14, #0x18]
+    stp     w8, w15, [x14, #0x14]
     sub     w8, w15, w8                  /* span = pos_max - pos_min */
     cmp     w8, #16
     b.lt    .Lbar_mid
@@ -1429,6 +1429,9 @@ af_assist_set_flags_impl:
     add     x10, x9, #0x100
     stlr    w4, [x10]                    /* trap_mode */
     orr     x0, x0, x1, lsl #32
+    stp     x0, x30, [sp, #-0x10]!
+    bl      af_z50mc_sync_native_lim     /* immediately sync Z MC 50mm limiter DRAM */
+    ldp     x0, x30, [sp], #0x10
     cbnz    w4, .Lset_flags_ret
     b       af_trap_force_unlock         /* immediately release virtual SW2 if OFF */
 .Lset_flags_ret:
@@ -2084,3 +2087,177 @@ af_trap_clear_held:
     clrex
     ret
     .size af_trap_clear_held, . - af_trap_clear_held
+
+
+/* =========================================================================
+ * SLOT3 / .text.af_z50mc_lim: NIKKOR Z MC 50mm f/2.8 software focus limiter
+ * =========================================================================
+ * Runtime state on DATA_PAGE (0x409C1000):
+ *   +0x20: uint32_t limit_zone       (0=OFF, 1=0.16-0.25, 2=0.20-0.50, 3=0.30-Inf)
+ *   +0x24: uint32_t active_lens_id   (5 = NIKKOR Z MC 50mm f/2.8)
+ *   +0xa4: uint32_t z50_lim_applied  (1 when native Z limiter DRAM was written by us)
+ *
+ * Native Z-mount limiter DRAM struct:
+ *   0x0A037D16D0: uint8_t enable
+ *   0x0A037D16D4: int32_t min_pos
+ *   0x0A037D16D8: int32_t max_pos
+ */
+    .section .text.af_z50mc_lim, "ax", %progbits
+    .balign 4
+    .global af_z50mc_detect
+    .type af_z50mc_detect, %function
+af_z50mc_detect:
+    movz    x9, #0x58e0
+    movk    x9, #0x045a, lsl #16
+    movk    x9, #0x000a, lsl #32
+    ldr     w8, [x9]                     /* mount_type: 1 = Z-mount */
+    cmp     w8, #1
+    b.ne    .Lz50_det_no
+    ldrb    w8, [x9, #0xa4]              /* 0x0A045A5984 = lens_comm_ready */
+    cbz     w8, .Lz50_det_no
+    movz    x9, #0x70c4
+    movk    x9, #0x045b, lsl #16
+    movk    x9, #0x000a, lsl #32         /* 0x0A045B70C4 = Z lens info buffer idx */
+    ldr     w10, [x9]
+    and     w10, w10, #1
+    movz    x9, #0xb176                  /* 0x0A045BB100 + 0x76 (118) */
+    movk    x9, #0x045b, lsl #16
+    movk    x9, #0x000a, lsl #32
+    cbz     w10, .Lz50_det_cmp
+    movz    x10, #0x51e3
+    add     x9, x9, x10                  /* buf[1] + 0x76 */
+.Lz50_det_cmp:
+    adr     x10, .Lz50_name_str
+.Lz50_det_loop:
+    ldrb    w8, [x9], #1
+    ldrb    w11, [x10], #1
+    cmp     w8, w11
+    b.ne    .Lz50_det_no
+    cbnz    w11, .Lz50_det_loop
+    mov     w8, #5
+    ret
+.Lz50_det_no:
+    mov     w8, wzr
+    ret
+.Lz50_name_str:
+    .asciz  "NIKKOR Z MC 50mm f/2.8"
+    .balign 4
+    .size af_z50mc_detect, . - af_z50mc_detect
+
+
+/* Pure leaf, zero stack, clobbers x8..x13 only.
+ * Returns w8 = 1 + (w12=min_pos, w13=max_pos) when active_lens_id == 5
+ * and 1 <= limit_zone <= 3; else w8 = 0. */
+    .balign 4
+    .global af_z50mc_get_bounds
+    .type af_z50mc_get_bounds, %function
+af_z50mc_get_bounds:
+    movz    x9, #0x1020
+    movk    x9, #0x409c, lsl #16
+    ldar    w8, [x9]                     /* limit_zone */
+    cbz     w8, .Lz50_bnd_off
+    cmp     w8, #3
+    b.hi    .Lz50_bnd_off
+    ldr     w10, [x9, #4]                /* active_lens_id */
+    cmp     w10, #5
+    b.ne    .Lz50_bnd_off
+    adr     x9, .Lz50_lut
+    add     x9, x9, x8, lsl #3
+    ldp     w12, w13, [x9]               /* w12 = min_pos, w13 = max_pos */
+    mov     w8, #1
+    ret
+.Lz50_bnd_off:
+    mov     w8, wzr
+    ret
+    .balign 8
+.Lz50_lut:
+    .word   0,     0                     /* 0: OFF */
+    .word   3325,  10795                 /* 1: 0.16-0.25 (0.25m..0.16m MFD) */
+    .word   1219,  4665                  /* 2: 0.20-0.50 (0.50m..0.20m) */
+    .word   -227,  2462                  /* 3: 0.30-Inf  (Inf..0.30m) */
+    .size af_z50mc_get_bounds, . - af_z50mc_get_bounds
+
+
+/* Synchronize native Z-mount focus limiter DRAM (0x0A037D16D0..D8).
+ * Preserves x30, x0..x7, x14..x29; clobbers ONLY x8..x13. */
+    .balign 4
+    .global af_z50mc_sync_native_lim
+    .type af_z50mc_sync_native_lim, %function
+af_z50mc_sync_native_lim:
+    str     x30, [sp, #-0x10]!
+    bl      af_z50mc_get_bounds
+    ldr     x30, [sp], #0x10
+    movz    x9, #0x10a4
+    movk    x9, #0x409c, lsl #16         /* &z50_lim_applied */
+    movz    x10, #0x16d0
+    movk    x10, #0x037d, lsl #16
+    movk    x10, #0x000a, lsl #32        /* 0x0A037D16D0 */
+    cbz     w8, .Lz50_sync_off
+    stp     w12, w13, [x10, #4]          /* [16D4]=min_pos, [16D8]=max_pos */
+    dmb     ishst
+    mov     w11, #1
+    strb    w11, [x10]                   /* [16D0]=1 */
+    str     w11, [x9]                    /* z50_lim_applied=1 */
+    ret
+.Lz50_sync_off:
+    ldr     w11, [x9]                    /* z50_lim_applied */
+    cbz     w11, .Lz50_sync_ret
+    strb    wzr, [x10]                   /* [16D0]=0 */
+    stp     wzr, wzr, [x10, #4]          /* [16D4]=0, [16D8]=0 */
+    dmb     ishst
+    str     wzr, [x9]                    /* z50_lim_applied=0 */
+.Lz50_sync_ret:
+    ret
+    .size af_z50mc_sync_native_lim, . - af_z50mc_sync_native_lim
+
+
+/* Hook A from 0x40DD5F70 (preimage: stp x21, x20, [sp, #-32]! = f553bea9).
+ * Live inputs: w0 = enable, w1 = min_pos, w2 = max_pos; x30 is live. */
+    .balign 4
+    .global af_limit_hook_z50_set
+    .type af_limit_hook_z50_set, %function
+af_limit_hook_z50_set:
+    mov     x15, x30
+    bl      af_z50mc_get_bounds
+    mov     x30, x15
+    cbz     w8, .Lz50_set_done
+    cbnz    w0, .Lz50_set_clamp
+    mov     w0, #1
+    mov     w1, w12
+    mov     w2, w13
+    b       .Lz50_set_done
+.Lz50_set_clamp:
+    cmp     w1, w12
+    csel    w1, w12, w1, lt
+    cmp     w2, w13
+    csel    w2, w13, w2, gt
+    cmp     w1, w2
+    csel    w1, w12, w1, gt
+    csel    w2, w13, w2, gt
+.Lz50_set_done:
+    stp     x21, x20, [sp, #-32]!
+    b       stock_z50_lim_set_next
+    .size af_limit_hook_z50_set, . - af_limit_hook_z50_set
+
+
+/* Hook B from 0x40DEEC38 (preimage: ldr w2, [x20, #36] = 822640b9).
+ * Live: x20 = cmd struct, x8 (partial 0x029ea210), x1, x30. */
+    .balign 4
+    .global af_limit_hook_z50_drive
+    .type af_limit_hook_z50_drive, %function
+af_limit_hook_z50_drive:
+    mov     x14, x8
+    mov     x15, x30
+    bl      af_z50mc_get_bounds
+    mov     w9, w8
+    mov     x8, x14
+    mov     x30, x15
+    ldr     w2, [x20, #36]
+    cbz     w9, .Lz50_drv_done
+    cmp     w2, w12
+    csel    w2, w12, w2, lt
+    cmp     w2, w13
+    csel    w2, w13, w2, gt
+.Lz50_drv_done:
+    b       stock_z50_drive_next
+    .size af_limit_hook_z50_drive, . - af_limit_hook_z50_drive

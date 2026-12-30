@@ -50,7 +50,7 @@ HOOK_BAR_VA = 0x409C01B8
 HOOK_LIMIT_ST5_STOP_VA = 0x409C0580
 HOOK_SHOW_VA = 0x409C05A8
 HOOK_DOF_CURSOR_VA = 0x409C05E4
-HOOK_DOF_TEXT_VA = 0x409C2064
+HOOK_DOF_TEXT_VA = 0x409C2070
 HELPER_LIMIT_VA = 0x409C0648
 HOOK_LIMIT_SOFT_BOUNDS_VA = 0x409C06F0
 HOOK_LIMIT_CAF_MIN_VA = 0x409C0718
@@ -69,6 +69,11 @@ HOOK_LIMIT_FAIL_PARK_VA = 0x409C0F40
 HOOK_LIMIT_ST5_MARGIN_VA = 0x409C00C0
 HOOK_LIMIT_ST5_ES_MASK_VA = 0x409C083C
 TRAP_LV_TICK_VA = 0x409C3000
+Z50MC_DETECT_VA = 0x409C3280
+Z50MC_GET_BOUNDS_VA = 0x409C330C
+Z50MC_SYNC_LIM_VA = 0x409C3370
+HOOK_LIMIT_Z50_SET_VA = 0x409C33C8
+HOOK_LIMIT_Z50_DRIVE_VA = 0x409C3410
 
 HOOK_SITES = (
     ('af_peaking_gate',    0x40F09CF4, bytes.fromhex('a2000034'), HOOK_PEAKING_VA),
@@ -93,6 +98,8 @@ HOOK_SITES = (
     ('limit_st4_dir',          0x40DD0524, bytes.fromhex('a8ffff34'), HOOK_LIMIT_ST4_DIR_VA),
     ('dof_cursor',             0x403250C4, bytes.fromhex('08b14039'), HOOK_DOF_CURSOR_VA),
     ('dof_text',               0x4041DA98, bytes.fromhex('e3030091'), HOOK_DOF_TEXT_VA),
+    ('limit_z50_set',          0x40DD5F70, bytes.fromhex('f553bea9'), HOOK_LIMIT_Z50_SET_VA),
+    ('limit_z50_drive',        0x40DEEC38, bytes.fromhex('822640b9'), HOOK_LIMIT_Z50_DRIVE_VA),
 )
 
 BITS = {'framing': 1, 'prores': 2, 'h265': 4, 'log_colour': 8, 'photo_tools': 16}
@@ -198,6 +205,11 @@ def assemble_exec_page(llvm, work):
         'af_dof_hook_cursor': HOOK_DOF_CURSOR_VA,
         'af_dof_hook_text': HOOK_DOF_TEXT_VA,
         'af_trap_lv_tick': TRAP_LV_TICK_VA,
+        'af_z50mc_detect': Z50MC_DETECT_VA,
+        'af_z50mc_get_bounds': Z50MC_GET_BOUNDS_VA,
+        'af_z50mc_sync_native_lim': Z50MC_SYNC_LIM_VA,
+        'af_limit_hook_z50_set': HOOK_LIMIT_Z50_SET_VA,
+        'af_limit_hook_z50_drive': HOOK_LIMIT_Z50_DRIVE_VA,
     }
     for name, addr in expected.items():
         if syms.get(name) != addr:

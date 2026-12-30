@@ -37,6 +37,8 @@ stock_dof_cursor_next        = 0x403250C8;
 stock_dof_text_next          = 0x4041DA9C;
 stock_set_hud_text           = 0x4041F150;
 stock_sw2_async              = 0x40FB875C;
+stock_z50_lim_set_next       = 0x40DD5F74;
+stock_z50_drive_next         = 0x40DEEC3C;
 SECTIONS
 {
     . = 0x409C0000;
@@ -96,6 +98,10 @@ SECTIONS
     . = 0x409C2000;
     .text.af_exec2 : { *(.text.af_exec2) }
     . = 0x409C3000;
-    .text.af_exec3 : { *(.text.af_exec3) }
+    .text.af_exec3 : {
+        *(.text.af_exec3)
+        . = ALIGN(16);
+        *(.text.af_z50mc_lim)
+    }
     /DISCARD/ : { *(.comment) *(.note.GNU-stack) *(.eh_frame) }
 }

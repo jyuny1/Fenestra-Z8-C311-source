@@ -77,6 +77,9 @@ static const char *const limit_short_60[4] = {
 static const char *const limit_short_815[4] = {
     "OFF", "HYP", "BND", "INF"
 };
+static const char *const limit_short_50[4] = {
+    "OFF", "16-25", "20-50", "30-Inf"
+};
 static const char *const trap_short[4] = {
     "OFF", "ULT", "STR", "WDE"
 };
@@ -190,6 +193,8 @@ static void status_text(char *out) {
         at = append_str(out, at, cap, limit_short_60[flags_val[2] <= 3u ? flags_val[2] : 0u]);
     } else if (active_lens == 3u) {
         at = append_str(out, at, cap, limit_short_815[flags_val[2] <= 3u ? flags_val[2] : 0u]);
+    } else if (active_lens == 5u) {
+        at = append_str(out, at, cap, limit_short_50[flags_val[2] <= 3u ? flags_val[2] : 0u]);
     } else {
         at = append_str(out, at, cap, "LOCK");
     }
@@ -222,7 +227,8 @@ static void lens_text(char *out) {
     at = append_str(out, at, cap,
         active_lens == 2u ? "60 " :
         active_lens == 3u ? "8-15 " :
-        active_lens == 4u ? "8-15TC " : "--- ");
+        active_lens == 4u ? "8-15TC " :
+        active_lens == 5u ? "Z50MC " : "--- ");
     at = append_str(out, at, cap, "P:");
     at = append_i32(out, at, cap, lens_pos);
     at = append_str(out, at, cap, " B:");
@@ -618,7 +624,7 @@ static FxResult take(const FxServiceReply *r) {
             return FX_OK;
         }
         uint32_t i = event.control - AF_ASSIST_ROW;
-        if (i == 2u && active_lens != 2u && active_lens != 3u) {
+        if (i == 2u && active_lens != 2u && active_lens != 3u && active_lens != 5u) {
             return FX_OK;
         }
         uint32_t max_val = (i == 4u) ? 3u : (i == 3u) ? 4u : (i == 2u) ? 3u : (i == 1u) ? 2u : 1u;
@@ -786,7 +792,7 @@ static FxResult submit(const FxServiceModule *api) {
         c.kind = FX_UI_CHOICE;
         c.value = flags_val[row_index];
         if (row_index == 2u) {
-            if (!unavailable && (active_lens == 2u || active_lens == 3u)) c.flags |= FX_UI_ENABLED;
+            if (!unavailable && (active_lens == 2u || active_lens == 3u || active_lens == 5u)) c.flags |= FX_UI_ENABLED;
             c.option_count = 4u;
             text(c.options[0], "OFF");
             if (active_lens == 2u) {
@@ -804,6 +810,11 @@ static FxResult submit(const FxServiceModule *api) {
                 text(c.options[1], "Hyp-Near");
                 text(c.options[2], "Hyp Band");
                 text(c.options[3], "Dome Inf");
+            } else if (active_lens == 5u) {
+                text(c.label, "Z50MC Lim");
+                text(c.options[1], "0.16-0.25");
+                text(c.options[2], "0.20-0.50");
+                text(c.options[3], "0.30-Inf");
             } else {
                 text(c.label, "Focus Limiter");
                 text(c.options[1], "---");
